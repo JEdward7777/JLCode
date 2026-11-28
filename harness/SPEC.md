@@ -142,6 +142,12 @@ Configuration UX:
   build and a test enforce it). Keys never reach the browser: a config's key is kept, copied
   from another config by id, or entered new (optionally rotated onto every config that shared
   the old one).
+- **No model config is a normal state (D-111).** `serve` starts with none; every config may be
+  deleted (the last one and a `--config` pin included). A thread that follows the folder default
+  while the folder has none refuses to send — it never falls back on a config it held, whose key
+  may be the one just removed — and shows a setup card: with nothing configured, the steps, a
+  link to <https://openrouter.ai/keys> and a button into the manager; otherwise the picker. The
+  first config created for a folder with no default becomes its default.
 - Configurations live in the **OS-level config store** (§7), locatable from any launch
   directory; they are **never** written into the project folder.
 

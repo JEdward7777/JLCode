@@ -136,6 +136,10 @@ function makeApp(makeDriver: (config: ModelConfig) => LlmDriver) {
   const deps = { paths, cwd: workspace, makeDriver, mcpTools: () => [], catalog };
   return createServer({
     resolveConfig: () => resolveForCwd(loadConfig(paths), workspace),
+    listConfigs: () => loadConfig(paths).modelConfigs,
+    // The model manager, as `serve` wires it (X-62) — the first-run path adds
+    // its config through these routes.
+    modelManager: { load: () => loadConfig(paths), save: (c) => saveConfig(c, paths), cwd: workspace, catalog, offline: true },
     newSession: createSessionFactory(deps),
     retargetSession: createSessionRetarget(deps),
     store,
@@ -145,6 +149,11 @@ function makeApp(makeDriver: (config: ModelConfig) => LlmDriver) {
 }
 
 type App = ReturnType<typeof makeApp>;
+
+async function get(app: App, url: string) {
+  const res = await app.request(url);
+  return { status: res.status, json: (await res.json()) as Record<string, any> };
+}
 
 async function post(app: App, url: string, body: unknown) {
   const res = await app.request(url, {
@@ -296,18 +305,76 @@ describe("an open thread picks the switch up at its next message", () => {
     expect(second.json.approval).toBe("read-only");
   });
 
-  it("keeps running under what it has when the folder's binding goes away", async () => {
+  it("refuses, typed, when the folder's binding goes away — never runs on the held key (D-111)", async () => {
     const app = makeApp((c) => plainDriver(c.model));
     const first = await post(app, "/chat", { text: "one" });
     const sessionId = first.json.sessionId as string;
 
-    // Unbind the folder entirely — `resolveConfig` now answers nothing.
-    const current = loadConfig(paths);
-    saveConfig({ ...current, folderBindings: {} }, paths);
+    // Unbind the folder entirely — `resolveConfig` now answers nothing, as
+    // after deleting the last config. The held config (and its key) must not
+    // carry the thread on.
+    const bound = loadConfig(paths);
+    saveConfig({ ...bound, folderBindings: {} }, paths);
 
     const second = await post(app, "/chat", { text: "two", sessionId });
-    expect(second.status).toBe(200);
-    expect(called).toEqual(["anthropic/claude-opus-5", "anthropic/claude-opus-5"]);
+    expect(second.status).toBe(409);
+    expect(second.json).toMatchObject({ code: "model-config-missing", reason: "unbound" });
+    expect(called).toEqual(["anthropic/claude-opus-5"]);
+    const state = await get(app, `/session/${sessionId}/state`);
+    expect(state.json.modelMissing).toMatchObject({ reason: "unbound" });
+
+    // Bound again → the card clears and the thread runs.
+    saveConfig(bound, paths);
+    expect((await get(app, `/session/${sessionId}/state`)).json.modelMissing).toBeNull();
+    const third = await post(app, "/chat", { text: "three", sessionId });
+    expect(third.status).toBe(200);
+  });
+});
+
+describe("no model config at all — a first run, or every key removed (D-111)", () => {
+  it("opens a thread, says what to do, and runs once a config is added in the browser", async () => {
+    saveConfig(defaultConfig(), paths); // nothing configured
+    const app = makeApp((c) => plainDriver(c.model));
+
+    expect((await get(app, "/config")).json).toMatchObject({ configured: false, name: null, workingDir: workspace });
+    const opened = await post(app, "/session", {});
+    expect(opened.status).toBe(200);
+    const sessionId = opened.json.sessionId as string;
+    const state = await get(app, `/session/${sessionId}/state`);
+    expect(state.json.modelMissing).toMatchObject({ code: "model-config-missing", reason: "unbound" });
+
+    const refused = await post(app, "/chat", { text: "hello", sessionId });
+    expect(refused.status).toBe(409);
+    expect(refused.json).toMatchObject({ reason: "unbound" });
+    expect(called).toEqual([]);
+
+    // The setup card's "Set up a model" → the manager's create.
+    const made = await post(app, "/model-configs", {
+      values: { name: "mine", model: "anthropic/claude-sonnet-5", defaultMode: "code", defaultApproval: "manual" },
+      key: { mode: "new", value: "sk-or-v1-0123456789abcdef-mine" },
+    });
+    expect(made.status).toBe(201);
+    expect(made.json).toMatchObject({ madeDefault: true, config: { folderDefault: true, fingerprint: "mine" } });
+    expect(JSON.stringify(made.json)).not.toContain("sk-or-v1");
+
+    // The same thread, no reload, no pick: it follows the new folder default.
+    expect((await get(app, `/session/${sessionId}/state`)).json.modelMissing).toBeNull();
+    const ran = await post(app, "/chat", { text: "hello", sessionId });
+    expect(ran.status).toBe(200);
+    expect(called).toEqual(["anthropic/claude-sonnet-5"]);
+  });
+
+  it("deleting the last config stops the thread at its next message and leaves no key", async () => {
+    const app = makeApp((c) => plainDriver(c.model));
+    const first = await post(app, "/chat", { text: "one" });
+    const sessionId = first.json.sessionId as string;
+    const id = loadConfig(paths).modelConfigs[0]!.id;
+    const del = await app.request(`/model-configs/${id}`, { method: "DELETE" });
+    expect(del.status).toBe(200);
+    expect(fs.readFileSync(path.join(dir, "config", "config.json"), "utf8")).not.toContain("sk-client-a");
+    expect((await get(app, `/session/${sessionId}/state`)).json.modelMissing).toMatchObject({ reason: "unbound" });
+    expect((await post(app, "/chat", { text: "two", sessionId })).status).toBe(409);
+    expect(called).toEqual(["anthropic/claude-opus-5"]);
   });
 });
 

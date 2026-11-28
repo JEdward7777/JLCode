@@ -140,25 +140,51 @@ export function keySources(configs: ManagedConfig[], exceptId?: string): { fromI
   return out;
 }
 
-export type DeletePlan =
-  | { kind: "blocked"; reason: string }
-  | { kind: "confirm"; needsDefault: boolean; candidates: ManagedConfig[] };
+/** What deleting this config will ask for — the server judges the same way.
+ *  Nothing is refused (D-111): the last config and a `--config` pin may go
+ *  too, so someone leaving a shared machine can take every key with them. */
+export interface DeletePlan {
+  /** It is this folder's default and others remain: one must take over. */
+  needsDefault: boolean;
+  candidates: ManagedConfig[];
+  /** Nothing will be left. */
+  last: boolean;
+  /** This server was started with `--config` naming it. */
+  pinned: boolean;
+}
 
-/** What deleting this config will ask for — mirrors the server's refusals
- *  (the server still decides). */
 export function deletePlan(target: ManagedConfig, all: ManagedConfig[]): DeletePlan {
-  if (all.length <= 1) return { kind: "blocked", reason: "This is the only config — add another before deleting it." };
-  if (target.pinned) {
-    return { kind: "blocked", reason: "This server was started with --config naming this config; it can't be deleted while it runs." };
-  }
-  return { kind: "confirm", needsDefault: target.folderDefault, candidates: all.filter((c) => c.id !== target.id) };
+  const candidates = all.filter((c) => c.id !== target.id);
+  return { needsDefault: target.folderDefault && candidates.length > 0, candidates, last: candidates.length === 0, pinned: target.pinned };
 }
 
 /** The confirm's text: what happens to the threads that use it. */
-export function deleteWarning(name: string, needsDefault: boolean): string {
-  return (
-    `Delete "${name}"? Threads switched to it stop at their next message and ask you to pick another model; ` +
-    `a turn already running finishes first.` +
-    (needsDefault ? " It is this folder's default, so choose the new default — threads on the default move to it." : "")
-  );
+export function deleteWarning(name: string, plan: DeletePlan): string {
+  const parts = [
+    plan.last
+      ? `Delete "${name}"? It is the last config, so no OpenRouter key will be left on this machine. ` +
+        "Every thread stops at its next message until a config is added; a turn already running finishes first."
+      : `Delete "${name}"? Threads switched to it stop at their next message and ask you to pick another model; ` +
+        "a turn already running finishes first.",
+  ];
+  if (plan.pinned) parts.push("This server was started with --config naming it; it goes back to following the folder's default.");
+  if (plan.needsDefault) parts.push("It is this folder's default, so choose the new default — threads on the default move to it.");
+  return parts.join(" ");
+}
+
+/** Where someone without an OpenRouter key gets one (D-111). Also in the
+ *  server's banner (src/server/serve-command.ts). */
+export const OPENROUTER_KEYS_URL = "https://openrouter.ai/keys";
+
+/** Is a form worth a "discard changes?" prompt? A clone was asked for; a blank
+ *  new config is only worth one once something was typed into it. */
+export function formDirty(
+  editing: { kind: "edit" } | { kind: "new"; cloneOf?: string },
+  start: FormState,
+  form: FormState,
+  key: KeyChoice,
+): boolean {
+  const changed = changedKeys(start, form).length > 0;
+  if (editing.kind === "new") return editing.cloneOf !== undefined || changed || (key.mode === "new" && key.value !== "");
+  return changed || key.mode !== "keep";
 }

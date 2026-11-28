@@ -199,8 +199,10 @@ describe("serve's session factory carries the threshold (the H-06 level)", () =>
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  const factory = () =>
-    createSessionFactory({ paths, cwd: dir, makeDriver: () => echoDriver(), mcpTools: () => [], catalog });
+  // The folder's default is the config the session was built on, as in
+  // `serve` (an unbound folder refuses to send, D-111).
+  const factory = () => (cfg: ModelConfig) =>
+    createSessionFactory({ paths, cwd: dir, makeDriver: () => echoDriver(), mcpTools: () => [], catalog, resolveBinding: () => cfg })(cfg);
 
   const opus = (compaction?: CompactionSettings): ModelConfig => ({
     ...baseConfig,

@@ -27,18 +27,26 @@ then runs the `jlcode` bin:
 npx github:JEdward7777/JLCode help
 ```
 
-First-time setup — add a model config, bind this directory to it, then serve:
+First-time setup — just serve, and set the model up in the browser:
+
+```bash
+npx github:JEdward7777/JLCode serve               # → http://127.0.0.1:4517
+```
+
+Then **open <http://127.0.0.1:4517/> in a browser** — that is the interface. With
+no model configured yet, the thread shows what to do: get an OpenRouter API key at
+<https://openrouter.ai/keys>, press **Set up a model**, paste the key, choose a
+model and press **Create**. The first config made for a folder becomes its default.
+
+Or set it up from the terminal first:
 
 ```bash
 # The OpenRouter key is read from stdin (or $JLCODE_ADD_KEY) — never from argv.
 npx github:JEdward7777/JLCode config add --name work --model anthropic/claude-sonnet-5 --use
-npx github:JEdward7777/JLCode serve               # → http://127.0.0.1:4517
 ```
 
 (`--use` binds the current directory to the config it just made; without it,
 `config use work` is the separate step that does the same thing.)
-
-Then **open <http://127.0.0.1:4517/> in a browser** — that is the interface.
 
 ### Getting the *latest* code, not the first copy npx ever fetched
 
@@ -322,8 +330,10 @@ characters ever reach the browser — and marks this folder's default.
 - **Make folder default** is `jlcode config use` for the folder the server runs in.
 - **Delete** asks first. A thread switched to the deleted config stops at its next
   message with the "pick a model" card (a turn already running finishes). Deleting
-  this folder's default asks which config takes over; the last config, and one a
-  server was started on with `--config`, can't be deleted.
+  this folder's default asks which config takes over. **Any config can go** — the
+  last one too, so someone leaving a shared machine can remove every key they put
+  there. With none left, threads show the setup card until one is added. A server
+  started with `--config` on the deleted one falls back to the folder's default.
 
 It edits the same `config.json` the CLI does, so either works and an open thread
 picks up an edit the way it picks up a `jlcode config set`.

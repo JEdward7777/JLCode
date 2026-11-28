@@ -149,9 +149,13 @@ export function pendingLabel(p: PendingModelSwitch): string {
   return `→ ${p.name} · pending`;
 }
 
-/** The inline notice for a thread whose model config was deleted (Q2). */
-export function missingNotice(m: ModelMissing): string {
-  return `This thread's model no longer exists (${m.snapshot.name}, ${m.snapshot.model}) — pick one.`;
+/** The inline notice for a thread whose model config was deleted (Q2), or
+ *  whose folder has no model at all (D-111). `configCount` (when known) tells
+ *  "nothing is set up" — the first-run case — from "no folder default". */
+export function missingNotice(m: ModelMissing, configCount?: number): string {
+  if (m.reason !== "unbound") return `This thread's model no longer exists (${m.snapshot.name}, ${m.snapshot.model}) — pick one.`;
+  if (configCount === 0) return "No model is set up yet. JLCode talks to models through OpenRouter, so it needs an OpenRouter API key.";
+  return "This folder has no default model. Pick one for this thread, or open ⚙ Manage models to make one the folder default.";
 }
 
 /**
@@ -170,7 +174,10 @@ export function refusalBlocksView(route: MissingRoute): boolean {
 
 /** The notice for an edit refused because the branch it forks onto runs on a
  *  deleted config — said, not turned into the in-view blocked state. */
-export function editRefusalNotice(m: Pick<ModelMissing, "snapshot">): string {
+export function editRefusalNotice(m: Pick<ModelMissing, "snapshot" | "reason">): string {
+  if (m.reason === "unbound") {
+    return "That edit would continue on this folder's default model, and the folder has none — nothing was sent. Add a model config or make one the folder default first.";
+  }
   return `That edit would continue on ${m.snapshot.name} (${m.snapshot.model}), a model config that no longer exists — nothing was sent. Edit a message below a later model switch, or switch this thread's model first.`;
 }
 

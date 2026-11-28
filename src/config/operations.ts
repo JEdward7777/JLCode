@@ -341,6 +341,30 @@ export function resolveForCwd(config: Config, dir: string): ModelConfig | undefi
   return id === undefined ? undefined : config.modelConfigs.find((c) => c.id === id);
 }
 
+/** The id of {@link placeholderConfig} — never a stored config's (those are UUIDs). */
+export const NO_MODEL_CONFIG_ID = "";
+
+/**
+ * What a thread is built on when this folder has no model config (D-111) — a
+ * server started with none, or whose configs were all deleted. Nothing is ever
+ * sent under it: an unswitched branch with no folder default refuses every
+ * send with the `unbound` card, and a pick or a new folder default retargets
+ * the session onto a real config first. It exists so a thread can still be
+ * opened, read and set up with no model at all. No key, so it can't leak one.
+ */
+export function placeholderConfig(): ModelConfig {
+  return {
+    id: NO_MODEL_CONFIG_ID,
+    name: "no model",
+    openRouterKey: "",
+    model: "",
+    defaultMode: "code",
+    defaultApproval: "manual",
+    createdAt: "",
+    updatedAt: "",
+  };
+}
+
 // ---------------------------------------------------------------------------
 // X-40 / D-82 — switching a folder's model without moving its key.
 //

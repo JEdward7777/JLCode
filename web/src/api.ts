@@ -431,6 +431,9 @@ export interface ModelMissing {
   configId: string;
   snapshot: { name: string; model: string };
   message: string;
+  /** `deleted`: the thread's own pick is gone. `unbound`: the thread follows
+   *  the folder default and this folder has none (D-111). Absent = deleted. */
+  reason?: "deleted" | "unbound";
 }
 
 /** One key's worth of model configs, as the picker lists them (X-56 Q3). The
@@ -632,7 +635,13 @@ export function modelMissingOf(err: unknown): ModelMissing | null {
   if (!(err instanceof ApiError) || err.body.code !== "model-config-missing") return null;
   const b = err.body as Partial<ModelMissing> & { error?: string };
   if (typeof b.configId !== "string" || !b.snapshot) return null;
-  return { code: "model-config-missing", configId: b.configId, snapshot: b.snapshot, message: b.message ?? b.error ?? err.message };
+  return {
+    code: "model-config-missing",
+    configId: b.configId,
+    snapshot: b.snapshot,
+    message: b.message ?? b.error ?? err.message,
+    ...(b.reason === "unbound" ? { reason: "unbound" as const } : {}),
+  };
 }
 
 /** A send found the session busy and queueing the text failed too: nothing
@@ -737,8 +746,10 @@ export async function approve(
 /** Per-instance identity from GET /config: which config is selected and, since
  *  X-10, which workspace this server was launched in. */
 export interface InstanceConfig {
-  name: string;
-  model: string;
+  /** False when this folder has no model config (D-111) — name/model are null. */
+  configured?: boolean;
+  name: string | null;
+  model: string | null;
   workingDir?: string;
   homeDir?: string;
 }
@@ -747,7 +758,7 @@ export interface InstanceConfig {
  *  the directory it was launched in, so this doesn't change under us. */
 export async function fetchConfig(): Promise<InstanceConfig | null> {
   const res = await fetch("/config");
-  if (!res.ok) return null; // e.g. no config selected for this dir — the app still runs
+  if (!res.ok) return null;
   return (await res.json()) as InstanceConfig;
 }
 

@@ -22,7 +22,7 @@ import { base64Bytes, classifyFile } from "../tools/media.js";
 import { textMimeFor } from "../tools/file-url.js";
 import { agentConversationId, splitConversationId, type ConversationStore } from "../persist/conversation-store.js";
 import { governingSwitch } from "../conversation/tree.js";
-import { groupConfigsByKey, keyFingerprint } from "../config/operations.js";
+import { NO_MODEL_CONFIG_ID, groupConfigsByKey, keyFingerprint, placeholderConfig } from "../config/operations.js";
 import { ModelConfigMissingError, SessionBusyError } from "../session/types.js";
 import type { DebugJournal } from "../persist/debug-journal.js";
 import { SessionManager } from "../session/manager.js";
@@ -234,7 +234,7 @@ function parseLearned(raw: unknown): LearnAnswers | undefined {
 /** A deleted-config refusal as the browser sees it — the typed error's `code`
  *  is what P9b keys the inline picker off, not the message text. */
 function missingView(err: ModelConfigMissingError | undefined): Record<string, unknown> | null {
-  return err ? { code: err.code, configId: err.configId, snapshot: err.snapshot, message: err.message } : null;
+  return err ? { code: err.code, configId: err.configId, snapshot: err.snapshot, message: err.message, reason: err.reason } : null;
 }
 
 /** Build the response describing the session's current settled state. */
@@ -519,8 +519,9 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
     if (splitConversationId(convId).agent !== undefined) {
       return { error: "that conversation is a sub-agent; open its root thread to reach it", status: 409 };
     }
-    const config = deps.resolveConfig();
-    if (!config) return { error: "no model config selected for the server directory", status: 409 };
+    // No folder model (D-111) still opens the thread: it is read and set up
+    // under the placeholder, and its sends refuse with the `unbound` card.
+    const config = deps.resolveConfig() ?? placeholderConfig();
     const loaded = deps.store.load(convId);
     if (!loaded) return { error: "no such conversation", status: 404 };
     return { session: startSession(config, loaded), materialized: true };
@@ -574,21 +575,23 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
   });
 
   app.get("/config", (c) => {
+    // Answered with no folder model too (D-111): the workspace is still this
+    // instance's, and `configured` is the browser's cue for the setup notice.
     const config = deps.resolveConfig();
-    if (!config) return c.json({ error: "no config selected" }, 404);
     return c.json({
-      name: config.name,
-      model: config.model,
+      configured: Boolean(config),
+      name: config?.name ?? null,
+      model: config?.model ?? null,
       // The workspace this instance serves (X-10). Per *instance*, not per
       // conversation — which is why it rides on /config. `homeDir` lets the
       // browser abbreviate it to `~/…`; only this side knows the home path.
       workingDir: deps.workingDir,
       homeDir: os.homedir(),
-      mode: config.defaultMode,
-      approval: config.defaultApproval,
-      reasoningEffort: config.reasoningEffort ?? null,
-      maxTokens: config.sampling?.maxTokens ?? null,
-      hasKey: Boolean(config.openRouterKey),
+      mode: config?.defaultMode,
+      approval: config?.defaultApproval,
+      reasoningEffort: config?.reasoningEffort ?? null,
+      maxTokens: config?.sampling?.maxTokens ?? null,
+      hasKey: Boolean(config?.openRouterKey),
     });
   });
 
@@ -693,9 +696,7 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
   // Create an empty live session up front, so the browser can subscribe to its
   // event stream (below) before sending the first message (POST up / SSE down).
   app.post("/session", (c) => {
-    const config = deps.resolveConfig();
-    if (!config) return c.json({ error: "no model config selected for the server directory" }, 409);
-    const session = startSession(config);
+    const session = startSession(deps.resolveConfig() ?? placeholderConfig()); // D-111
     return c.json({ sessionId: session.id, conversationId: session.conversation.id });
   });
 
@@ -805,6 +806,12 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
   app.get("/session/:id/state", (c) => {
     const session = manager.get(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
+    // A thread opened with no folder model runs on the placeholder (D-111);
+    // once a default exists, take it now rather than at the first send, so
+    // the chip names the real model the moment setup finishes. Idle only —
+    // `adoptLatestConfig` checks — and the placeholder has no reasoning to
+    // hand over, so nothing D-82a guards is at stake.
+    if (session.config.id === NO_MODEL_CONFIG_ID) adoptLatestConfig(session);
     return c.json(stateOf(session));
   });
 
@@ -1123,9 +1130,7 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
 
     if (!session) {
       if (typeof body.sessionId === "string") return c.json({ error: "no such session" }, 404);
-      const config = deps.resolveConfig();
-      if (!config) return c.json({ error: "no model config selected for the server directory" }, 409);
-      session = startSession(config); // fresh
+      session = startSession(deps.resolveConfig() ?? placeholderConfig()); // fresh; D-111
     }
 
     // Continue from a chosen branch rather than the persisted leaf (X-12): the

@@ -26,7 +26,8 @@ export interface ModelManagerDeps {
   save: (config: Config) => void;
   /** The folder whose default the dialog shows and sets. */
   cwd: string;
-  /** The config `--config` pinned this server to, by id (it can't be deleted). */
+  /** The config `--config` pinned this server to, by id — shown as a tag. Deleting
+   *  it is allowed: the server falls back to the folder default (D-111). */
   pinnedId?: string;
   catalog?: ModelCatalog;
   /** Don't touch the network for the catalog (the fake driver, tests). */
@@ -51,9 +52,9 @@ export function registerModelManager(app: Hono, deps: ModelManagerDeps): void {
   app.post("/model-configs", async (c) => {
     const body = (await c.req.json().catch(() => ({}))) as { values?: unknown; key?: unknown };
     try {
-      const { config, created } = createManaged(deps.load(), body);
+      const { config, created, madeDefault } = createManaged(deps.load(), body, deps.cwd);
       deps.save(config);
-      return c.json({ config: one(config, created.id) }, 201);
+      return c.json({ config: one(config, created.id), madeDefault }, 201);
     } catch (err) {
       const r = fail(err);
       return c.json(r.body, r.status as 400);
@@ -78,7 +79,6 @@ export function registerModelManager(app: Hono, deps: ModelManagerDeps): void {
       const newDefaultId = c.req.query("newDefault");
       const config = deleteManaged(deps.load(), c.req.param("id"), {
         cwd: deps.cwd,
-        ...(deps.pinnedId ? { pinnedId: deps.pinnedId } : {}),
         ...(newDefaultId ? { newDefaultId } : {}),
       });
       deps.save(config);

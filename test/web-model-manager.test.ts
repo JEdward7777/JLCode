@@ -10,6 +10,8 @@ import {
   changedKeys,
   cloneForm,
   deletePlan,
+  deleteWarning,
+  formDirty,
   keyProblem,
   keySources,
   layout,
@@ -18,7 +20,8 @@ import {
   toForm,
   uniqueName,
 } from "../web/src/model-manager";
-import type { CatalogModel, FieldSpec, ManagedConfig } from "../web/src/api";
+import { editRefusalNotice, missingNotice } from "../web/src/model-picker";
+import type { CatalogModel, FieldSpec, ManagedConfig, ModelMissing } from "../web/src/api";
 
 const FIELDS = MODEL_CONFIG_FIELDS as unknown as FieldSpec[];
 
@@ -110,11 +113,32 @@ describe("keys and deletes", () => {
     expect(keySources(all, "3").map((s) => s.fromId)).toEqual(["1"]);
   });
 
-  it("plans a delete like the server will judge it", () => {
+  it("plans a delete like the server will judge it — nothing refused (D-111)", () => {
     const a = managed("1", "A", 0, { folderDefault: true });
     const b = managed("2", "B", 1, { pinned: true });
-    expect(deletePlan(a, [a])).toMatchObject({ kind: "blocked" });
-    expect(deletePlan(b, [a, b])).toMatchObject({ kind: "blocked" });
-    expect(deletePlan(a, [a, b])).toMatchObject({ kind: "confirm", needsDefault: true, candidates: [b] });
+    expect(deletePlan(a, [a])).toEqual({ needsDefault: false, candidates: [], last: true, pinned: false });
+    expect(deletePlan(b, [a, b])).toMatchObject({ needsDefault: false, last: false, pinned: true });
+    expect(deletePlan(a, [a, b])).toMatchObject({ needsDefault: true, candidates: [b] });
+    expect(deleteWarning("A", deletePlan(a, [a]))).toMatch(/no OpenRouter key will be left/);
+    expect(deleteWarning("B", deletePlan(b, [a, b]))).toMatch(/--config/);
+  });
+
+  it("asks before discarding only a form worth keeping", () => {
+    const blank = blankForm(FIELDS);
+    expect(formDirty({ kind: "new" }, blank, blank, { mode: "new", value: "" })).toBe(false);
+    expect(formDirty({ kind: "new" }, blank, blank, { mode: "new", value: "sk" })).toBe(true);
+    expect(formDirty({ kind: "new" }, blank, { ...blank, name: "x" }, { mode: "new", value: "" })).toBe(true);
+    expect(formDirty({ kind: "new", cloneOf: "1" }, blank, blank, { mode: "copy", fromId: "1" })).toBe(true);
+    expect(formDirty({ kind: "edit" }, blank, blank, { mode: "keep" })).toBe(false);
+  });
+});
+
+describe("the no-model notices (D-111)", () => {
+  const unbound: ModelMissing = { code: "model-config-missing", configId: "", snapshot: { name: "no model", model: "" }, message: "", reason: "unbound" };
+  it("tells a first run from a folder with no default, and a deleted pick from both", () => {
+    expect(missingNotice(unbound, 0)).toMatch(/No model is set up yet.*OpenRouter API key/);
+    expect(missingNotice(unbound, 2)).toMatch(/no default model.*Manage models/);
+    expect(missingNotice({ ...unbound, reason: "deleted", snapshot: { name: "A", model: "a/b" } })).toMatch(/no longer exists \(A, a\/b\)/);
+    expect(editRefusalNotice(unbound)).toMatch(/folder has none/);
   });
 });

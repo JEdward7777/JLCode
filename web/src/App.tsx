@@ -10,6 +10,7 @@ import { pathToLeaf, childrenOf, leafOf } from "./tree";
 import { needsViewResync } from "./session-state";
 import { fitModelLabel } from "./model-label";
 import { ModelManager } from "./ModelManager";
+import { OPENROUTER_KEYS_URL } from "./model-manager";
 import {
   agentCard,
   agentStatus,
@@ -115,6 +116,7 @@ import {
   type TaskView,
   type TodoItem,
   type TriggerMode,
+  fetchManagedConfigs,
 } from "./api";
 import { askActions, buildAnswers, emptyQState, toggleOption, type QState } from "./ask-form";
 import {
@@ -2268,12 +2270,15 @@ function ChatPane({
         {slice.capReached && <CapBanner spendUsd={slice.spendUsd} capUsd={slice.capUsd} onRaise={(v) => onChangeCap(id, v)} />}
         {/* The thread's model config was deleted (X-56 Q2): never a silent
             substitute — say so, with the picker already open right here. */}
-        {slice.modelMissing && (
-          <div className="notice model-missing">
-            <span>{missingNotice(slice.modelMissing)}</span>
-            <ModelPicker sessionId={id} viewConfigId={null} inline onState={(state) => onModelState(id, state)} />
-          </div>
-        )}
+        {slice.modelMissing &&
+          (slice.modelMissing.reason === "unbound" ? (
+            <SetupCard slice={slice} onState={(state) => onModelState(id, state)} />
+          ) : (
+            <div className="notice model-missing">
+              <span>{missingNotice(slice.modelMissing)}</span>
+              <ModelPicker sessionId={id} viewConfigId={null} inline onState={(state) => onModelState(id, state)} />
+            </div>
+          ))}
         {/* A request that has gone quiet (D-57). Offered only after real silence,
             and it abandons just the model request — tasks and queue keep going. */}
         {looksHung && (
@@ -2341,7 +2346,9 @@ function ChatPane({
           disabled={noModel}
           placeholder={
             noModel
-              ? "This thread's model no longer exists — pick one above to send."
+              ? slice.modelMissing?.reason === "unbound"
+                ? "No model yet — set one up above to send."
+                : "This thread's model no longer exists — pick one above to send."
               : slice.pendingApproval
               ? "Say something with your decision — it goes in with Approve/Deny…  (Enter queues it for later instead)"
               : slice.pendingAsk
@@ -2457,8 +2464,10 @@ function ModelChip({ slice, onState }: { slice: SessionSlice; onState: (state: S
   const [managing, setManaging] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const missing = slice.modelMissing;
-  const model = missing ? missing.snapshot.model : slice.model;
-  const name = missing ? missing.snapshot.name : slice.configName;
+  // No folder model (D-111): the placeholder's name, not a stale snapshot.
+  const unbound = missing?.reason === "unbound";
+  const model = unbound ? "no model" : missing ? missing.snapshot.model : slice.model;
+  const name = unbound ? "no model" : missing ? missing.snapshot.name : slice.configName;
   const pending = slice.pendingModelSwitch;
 
   // Close on a click anywhere else, or Escape — a popover, not a modal.
@@ -2478,7 +2487,7 @@ function ModelChip({ slice, onState }: { slice: SessionSlice; onState: (state: S
 
   const title = [
     name && name !== model ? `${name} — ${model}` : model,
-    missing ? "this config no longer exists" : null,
+    unbound ? "this folder has no model config yet" : missing ? "this config no longer exists" : null,
     pending ? `switching to ${pending.name} (${pending.model}) once the current turn ends` : null,
     "click to switch this thread's model",
   ]
@@ -2529,6 +2538,54 @@ function ModelChip({ slice, onState }: { slice: SessionSlice; onState: (state: S
           onChanged={() => void apiSessionState(slice.id).then(onState).catch(() => {})}
         />
       )}
+    </div>
+  );
+}
+
+/**
+ * The card for a thread whose folder has no model (D-111): a first run with
+ * nothing set up, every config deleted, or configs that exist but none is this
+ * folder's default. Nothing set up → the steps, the OpenRouter link and one
+ * button into the manager; otherwise the picker, as for a deleted config. A
+ * config created or made default clears it: the manager's change re-reads the
+ * thread's state, and the next send adopts the new default.
+ */
+function SetupCard({ slice, onState }: { slice: SessionSlice; onState: (state: SessionState) => void }) {
+  const [count, setCount] = useState<number | null>(null);
+  const [managing, setManaging] = useState(false);
+  const recount = () => void fetchManagedConfigs().then((l) => setCount(l.configs.length)).catch(() => setCount(null));
+  useEffect(recount, []);
+  // Re-read the thread on **close**, not per change: a created config clears
+  // this card, and the dialog lives inside it — refreshing mid-dialog would
+  // close it before its "Created" line was read.
+  const close = () => {
+    setManaging(false);
+    recount();
+    void apiSessionState(slice.id).then(onState).catch(() => {});
+  };
+  return (
+    <div className="notice model-missing setup">
+      <strong>{missingNotice(slice.modelMissing!, count ?? undefined)}</strong>
+      {count === 0 ? (
+        <>
+          <ol className="setup-steps">
+            <li>
+              Get an OpenRouter API key at{" "}
+              <a href={OPENROUTER_KEYS_URL} target="_blank" rel="noreferrer">
+                openrouter.ai/keys ↗
+              </a>{" "}
+              (sign in, then "Create API Key").
+            </li>
+            <li>Set up a model: name it, choose a model, paste the key, and press Create.</li>
+          </ol>
+          <button className="setup-go" onClick={() => setManaging(true)}>
+            Set up a model
+          </button>
+        </>
+      ) : count !== null ? (
+        <ModelPicker sessionId={slice.id} viewConfigId={null} inline onState={onState} />
+      ) : null}
+      {managing && <ModelManager onClose={close} />}
     </div>
   );
 }

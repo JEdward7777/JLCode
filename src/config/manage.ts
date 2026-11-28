@@ -109,7 +109,8 @@ function fieldsOrThrow(base: Partial<ModelConfig>, values: unknown): Partial<Mod
 export function createManaged(
   config: Config,
   body: { values?: unknown; key?: unknown },
-): { config: Config; created: ModelConfig } {
+  cwd?: string,
+): { config: Config; created: ModelConfig; madeDefault: boolean } {
   const key = parseKey(body.key);
   const fields = fieldsOrThrow({}, body.values);
   // Every required field must be present on a create (an absent key would
@@ -125,7 +126,13 @@ export function createManaged(
     ...(fields as Omit<ModelConfig, "id" | "createdAt" | "updatedAt" | "openRouterKey">),
     openRouterKey,
   });
-  return { config: next, created: added };
+  // A folder with no default takes the first config made for it (D-111):
+  // set up from an empty start, the new config is what threads here run on
+  // without a second click. A folder that has a default keeps it.
+  if (cwd !== undefined && !next.modelConfigs.some((c) => c.id === getBinding(next, cwd))) {
+    return { config: bindAndRemember(next, cwd, added.id), created: added, madeDefault: true };
+  }
+  return { config: next, created: added, madeDefault: false };
 }
 
 /** Edit a config's fields and/or key. `rotate` on a new key also re-keys every
@@ -170,16 +177,16 @@ export function updateManaged(
 export function deleteManaged(
   config: Config,
   id: string,
-  opts: { cwd: string; pinnedId?: string; newDefaultId?: string },
+  opts: { cwd: string; newDefaultId?: string },
 ): Config {
   const target = config.modelConfigs.find((c) => c.id === id);
   if (!target) throw new ManageError("That config no longer exists.", undefined, 404);
-  if (config.modelConfigs.length === 1) throw new ManageError("This is the only config — add another before deleting it.", undefined, 409);
-  if (id === opts.pinnedId) {
-    throw new ManageError("This server was started with --config naming this config; it can't be deleted while it runs.", undefined, 409);
-  }
+  // Any config may go, the last one and a `--config` pin included (D-111):
+  // someone leaving a shared machine removes every key they put there. A
+  // server pinned to it falls back to the folder default; with none left,
+  // threads show the "no model" card until one is added.
   let next = removeModelConfig(config, id);
-  if (getBinding(config, opts.cwd) === id) {
+  if (getBinding(config, opts.cwd) === id && next.modelConfigs.length > 0) {
     const replacement = next.modelConfigs.find((c) => c.id === opts.newDefaultId);
     if (!replacement) {
       throw new ManageError("This is this folder's default — choose which config becomes the default instead.", undefined, 409);

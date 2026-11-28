@@ -24,6 +24,18 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-63, H-33.**
+>
+> Joshua: allow deleting every config (a shared machine) and the `--config`-pinned one; start with no
+> config and set everything up in the browser, with an obvious path and an OpenRouter link. **Built
+> (D-111):** delete refusals removed; `serve` starts unconfigured; threads build on a keyless
+> placeholder; an unswitched branch with no folder default refuses (`reason: "unbound"`) rather than
+> run on the held key; setup card + manager getting-started box + openrouter.ai/keys link; first
+> config for a folder becomes its default. Peeked end to end with `peek up --empty` (VISUAL-LOG
+> "D-111"). Free tiers green: **1505**.
+>
+> **Next:** the post-v1 backlog.
+
 > **Resume block — 2026-11-26 (X-62 ✅ — model manager dialog).** **Next free ids: D-111, X-63, H-33.**
 >
 > Joshua asked for a browser dialog to manage model configs: clone (copying the key), replace or enter

@@ -638,11 +638,12 @@ describe("serve's session factory carries the drift setting (X-17)", () => {
 
   /** Built the way `serve` builds them — the level H-06 proved a `Session` test
    *  cannot see, and where an option that never reaches production would hide. */
-  const build = (driver: LlmDriver, over: Partial<ModelConfig> = {}): Session =>
-    createSessionFactory({ paths, cwd: dir, makeDriver: () => driver, mcpTools: () => [], catalog })({
-      ...config,
-      ...over,
-    });
+  const build = (driver: LlmDriver, over: Partial<ModelConfig> = {}): Session => {
+    const cfg = { ...config, ...over };
+    // The folder's default is the config the session was built on, as in
+    // `serve` (an unbound folder refuses to send, D-111).
+    return createSessionFactory({ paths, cwd: dir, makeDriver: () => driver, mcpTools: () => [], catalog, resolveBinding: () => cfg })(cfg);
+  };
 
   it("titles once and keeps that name by default (D-81)", async () => {
     const { driver, titleCalls } = driftDriver(["First topic", "Would have re-titled"]);

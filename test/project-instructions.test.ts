@@ -355,8 +355,10 @@ describe("serve's session factory — the level H-06 lived at (X-15)", () => {
   });
   afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  const factory = (driver: LlmDriver) =>
-    createSessionFactory({ paths, cwd: work, makeDriver: () => driver, mcpTools: () => [], catalog });
+  // The folder's default is the config the session was built on, as in
+  // `serve` (an unbound folder refuses to send, D-111).
+  const factory = (driver: LlmDriver) => (cfg: ModelConfig) =>
+    createSessionFactory({ paths, cwd: work, makeDriver: () => driver, mcpTools: () => [], catalog, resolveBinding: () => cfg })(cfg);
 
   it("a session `serve` builds carries the workspace's AGENTS.md", () => {
     write(work, "AGENTS.md", "# House rules\nAlways use python3, never python.\n");

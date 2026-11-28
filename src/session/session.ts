@@ -870,8 +870,23 @@ export class Session {
    *  open the picker before anyone types into a composer that cannot send. */
   get modelMissing(): ModelConfigMissingError | undefined {
     const sw = this.governingSwitch;
-    if (!sw || !this.lookupConfig) return undefined;
+    // No switch: the folder default governs, and with none there is nothing
+    // to run under (D-111) — not even the config this session last held,
+    // whose key may be one its owner just removed from the machine.
+    if (!sw) {
+      if (!this.bindingConfig) return undefined;
+      try {
+        return this.bindingConfig() ? undefined : this.unboundError();
+      } catch {
+        return undefined; // an unreadable store is not "unbound" (D-99); `send` re-reads
+      }
+    }
+    if (!this.lookupConfig) return undefined;
     return this.lookupConfig(sw.configId) ? undefined : new ModelConfigMissingError(sw.configId, sw.snapshot);
+  }
+
+  private unboundError(): ModelConfigMissingError {
+    return new ModelConfigMissingError("", { name: this.config.name, model: this.config.model }, "unbound");
   }
 
   /** The config governing the branch **in view**, for writes that name a
@@ -1076,7 +1091,10 @@ export class Session {
       // never per request, which is D-82a's mid-cycle hand-over.
       if (midTurn || !this.bindingConfig) return;
       const binding = this.bindingConfig();
-      if (!binding) return; // nothing selected now → keep running under what we have
+      // Nothing bound now → refuse, typed, so the card opens (D-111). Before,
+      // the session kept running under what it held — the deleted config's
+      // key included, which is exactly what deleting it was meant to stop.
+      if (!binding) throw this.unboundError();
       if (binding.id !== this.config.id || binding.updatedAt !== this.config.updatedAt) {
         this.applyRetarget(this.deriveRetarget(binding));
       }
@@ -1138,8 +1156,8 @@ export class Session {
    *  switched sibling branch is not an answer to "what does the binding say" —
    *  keeping it would run an unswitched branch on another model, replaying its
    *  signed reasoning (D-87/D-82a) — so then the error stands and the send
-   *  refuses visibly. Never `undefined` for a throw: callers read that as "keep
-   *  what you hold", which is exactly the wrong answer in that case. */
+   *  refuses visibly. Never `undefined` for a throw: callers read that as "the
+   *  folder has no model" (D-111), which a half-saved file does not mean. */
   private readLiveBinding(read: () => ModelConfig | undefined): ModelConfig | undefined {
     let found: ModelConfig | undefined;
     try {

@@ -25,11 +25,12 @@ import {
 import {
   blankForm,
   catalogFacts,
-  changedKeys,
   cloneForm,
   deletePlan,
   deleteWarning,
+  formDirty,
   keyProblem,
+  OPENROUTER_KEYS_URL,
   keySources,
   layout,
   payload,
@@ -59,7 +60,7 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
 
   const current = editing?.kind === "edit" ? configs.find((c) => c.id === editing.id) : undefined;
   const creating = editing?.kind === "new";
-  const dirty = editing !== null && (creating || changedKeys(start, form).length > 0 || key.mode !== "keep");
+  const dirty = editing !== null && formDirty(editing, start, form, key);
 
   const load = async (select?: string) => {
     const [f, list] = await Promise.all([fields ? Promise.resolve(fields) : fetchConfigFields(), fetchManagedConfigs()]);
@@ -68,6 +69,9 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
     setWorkingDir(list.workingDir);
     const pick = list.configs.find((c) => c.id === select) ?? list.configs.find((c) => c.folderDefault) ?? list.configs[0];
     if (pick) openEdit(pick, f);
+    // Nothing set up (a first run, or every config just deleted): the blank
+    // form is the only useful thing to show (D-111).
+    else reset({ kind: "new" }, blankForm(f), { mode: "new", value: "" });
     return list.configs;
   };
 
@@ -130,7 +134,7 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
       if (creating) {
         const made = await createManagedConfig(values, key);
         await load(made.id);
-        setNotice(`Created "${String(made.values["name"])}".`);
+        setNotice(`Created "${String(made.values["name"])}".${made.folderDefault ? " It is this folder's default, so threads here can use it now." : ""}`);
       } else {
         const { config, rotated } = await updateManagedConfig(editing.id, values, key);
         await load(config.id);
@@ -164,10 +168,10 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
     if (!current || !confirmDelete) return;
     setBusy(true);
     try {
-      await deleteManagedConfig(current.id, plan?.kind === "confirm" && plan.needsDefault ? confirmDelete.newDefault : undefined);
+      await deleteManagedConfig(current.id, plan?.needsDefault ? confirmDelete.newDefault : undefined);
       const name = String(current.values["name"]);
       dirtyRef.current = false;
-      await load(plan?.kind === "confirm" && plan.needsDefault ? confirmDelete.newDefault : undefined);
+      await load(plan?.needsDefault ? confirmDelete.newDefault : undefined);
       setNotice(`Deleted "${name}".`);
       onChanged?.();
     } catch (err) {
@@ -287,7 +291,7 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
                       <button
                         className="ghost danger-text"
                         disabled={busy}
-                        onClick={() => setConfirmDelete({ newDefault: plan?.kind === "confirm" ? (plan.candidates[0]?.id ?? "") : "" })}
+                        onClick={() => setConfirmDelete({ newDefault: plan?.candidates[0]?.id ?? "" })}
                       >
                         Delete…
                       </button>
@@ -297,38 +301,46 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
 
                 {current && confirmDelete && plan && (
                   <div className="mp-confirm" role="alertdialog">
-                    {plan.kind === "blocked" ? (
-                      <span>{plan.reason}</span>
-                    ) : (
-                      <>
-                        <span>{deleteWarning(String(current.values["name"]), plan.needsDefault)}</span>
-                        {plan.needsDefault && (
-                          <label className="mm-inline">
-                            New default:{" "}
-                            <select value={confirmDelete.newDefault} onChange={(e) => setConfirmDelete({ newDefault: e.target.value })}>
-                              {plan.candidates.map((c) => (
-                                <option key={c.id} value={c.id}>
-                                  {String(c.values["name"])} — {String(c.values["model"])}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        )}
-                      </>
+                    <span>{deleteWarning(String(current.values["name"]), plan)}</span>
+                    {plan.needsDefault && (
+                      <label className="mm-inline">
+                        New default:{" "}
+                        <select value={confirmDelete.newDefault} onChange={(e) => setConfirmDelete({ newDefault: e.target.value })}>
+                          {plan.candidates.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {String(c.values["name"])} — {String(c.values["model"])}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
                     )}
                     <div className="mp-confirm-actions">
-                      {plan.kind === "confirm" && (
-                        <button className="danger" disabled={busy} onClick={() => void doDelete()}>
-                          Delete
-                        </button>
-                      )}
+                      <button className="danger" disabled={busy} onClick={() => void doDelete()}>
+                        Delete
+                      </button>
                       <button className="ghost" onClick={() => setConfirmDelete(null)}>
-                        {plan.kind === "confirm" ? "Cancel" : "OK"}
+                        Cancel
                       </button>
                     </div>
                   </div>
                 )}
 
+                {configs.length === 0 && (
+                  <div className="mm-getting-started">
+                    <strong>No model is set up yet.</strong> To start:
+                    <ol>
+                      <li>
+                        Get an OpenRouter API key:{" "}
+                        <a href={OPENROUTER_KEYS_URL} target="_blank" rel="noreferrer">
+                          openrouter.ai/keys ↗
+                        </a>{" "}
+                        (sign in, then "Create API Key").
+                      </li>
+                      <li>Give the config a name, choose a model, and paste the key below.</li>
+                      <li>Press Create. It becomes this folder's default, so threads here can use it right away.</li>
+                    </ol>
+                  </div>
+                )}
                 <div className="mm-form">
                   {parts.core.map(renderField)}
 
@@ -375,6 +387,9 @@ export function ModelManager({ onClose, onChanged }: { onClose: () => void; onCh
                           value={key.value}
                           onChange={(e) => setKey({ ...key, value: e.target.value })}
                         />
+                        <a className="mm-keylink" href={OPENROUTER_KEYS_URL} target="_blank" rel="noreferrer">
+                          Get a key at openrouter.ai/keys ↗
+                        </a>
                         {current && current.sharedWith > 0 && (
                           <label className="mm-check">
                             <input

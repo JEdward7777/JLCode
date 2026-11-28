@@ -140,15 +140,15 @@ describe("listing", () => {
   });
 });
 
-describe("create, clone, edit", () => {
-  const values = (over: Record<string, unknown> = {}) => ({
-    name: "New one",
-    model: "openai/gpt-5",
-    defaultMode: "plan",
-    defaultApproval: "auto-safe",
-    ...over,
-  });
+const values = (over: Record<string, unknown> = {}) => ({
+  name: "New one",
+  model: "openai/gpt-5",
+  defaultMode: "plan",
+  defaultApproval: "auto-safe",
+  ...over,
+});
 
+describe("create, clone, edit", () => {
   it("creates with a new key", () => {
     const { config } = base();
     const { config: next, created } = createManaged(config, { values: values(), key: { mode: "new", value: ` ${KEY_NEW} ` } });
@@ -229,12 +229,26 @@ describe("delete and the folder default", () => {
     expect(next.folderRecents?.[CWD]?.[0]).toBe(b.id);
   });
 
-  it("refuses the last config and the pinned one", () => {
-    const { config, a2, b } = base();
-    expect(() => deleteManaged(config, b.id, { cwd: CWD, pinnedId: b.id })).toThrow(/--config/);
-    let only = deleteManaged(config, a2.id, { cwd: CWD });
-    only = deleteManaged(only, b.id, { cwd: CWD });
-    expect(() => deleteManaged(only, only.modelConfigs[0]!.id, { cwd: CWD })).toThrow(/only config/);
+  it("deletes the pinned one and the last one too — every key can leave the machine (D-111)", () => {
+    const { config, a1, a2, b } = base();
+    let next = deleteManaged(config, b.id, { cwd: CWD });
+    next = deleteManaged(next, a2.id, { cwd: CWD });
+    // The last one is this folder's default, and nothing is left to take over.
+    next = deleteManaged(next, a1.id, { cwd: CWD });
+    expect(next.modelConfigs).toEqual([]);
+    expect(next.folderBindings).toEqual({});
+    expect(JSON.stringify(next)).not.toMatch(new RegExp(`${KEY_A}|${KEY_B}`));
+  });
+
+  it("makes the first config of a folder with no default its default — and only then", () => {
+    const { config, a1, a2, b } = base();
+    const empty = deleteManaged(deleteManaged(deleteManaged(config, b.id, { cwd: CWD }), a2.id, { cwd: CWD }), a1.id, { cwd: CWD });
+    const first = createManaged(empty, { values: values(), key: { mode: "new", value: KEY_NEW } }, CWD);
+    expect(first.madeDefault).toBe(true);
+    expect(first.config.folderBindings[CWD]).toBe(first.created.id);
+    const second = createManaged(first.config, { values: values({ name: "another" }), key: { mode: "copy", fromId: first.created.id } }, CWD);
+    expect(second.madeDefault).toBe(false);
+    expect(second.config.folderBindings[CWD]).toBe(first.created.id);
   });
 
   it("sets this folder's default", () => {

@@ -59,13 +59,17 @@ export async function runServe(args: string[]): Promise<number> {
   // Re-read on every new thread so `jlcode config set/use` takes effect live.
   // `--config <name>` pins a specific config regardless of the cwd binding.
   // The pin is resolved to an **id** once, at start, so renaming the pinned
-  // config in the model manager (X-62) doesn't unpin the running server.
+  // config in the model manager (X-62) doesn't unpin the running server — and
+  // deleting it there hands the server back to the folder default (D-111).
   const pinned = flagString(flags, "config");
   const pinnedId = pinned ? findModelConfig(loadConfig(paths), pinned)?.id : undefined;
+  if (pinned && !pinnedId) {
+    process.stderr.write(`--config ${pinned} matches no model config. Drop --config to start without one and add it in the browser.\n`);
+    return 1;
+  }
   const resolveConfig = () => {
     const cfg = loadConfig(paths);
-    if (!pinned) return resolveForCwd(cfg, cwd);
-    return pinnedId ? cfg.modelConfigs.find((c) => c.id === pinnedId) : findModelConfig(cfg, pinned);
+    return (pinnedId ? cfg.modelConfigs.find((c) => c.id === pinnedId) : undefined) ?? resolveForCwd(cfg, cwd);
   };
   const makeDriver = (config: ModelConfig): LlmDriver =>
     fake
@@ -121,12 +125,10 @@ export async function runServe(args: string[]): Promise<number> {
   const store = new ConversationStore(paths.conversationsDir);
   const debugJournal = new DebugJournal(paths.logsDir);
 
+  // No model config for this folder is a normal start (D-111): someone new
+  // to the machine adds theirs in the browser. The banner says what to do.
   const config = resolveConfig();
-  if (!config) {
-    process.stderr.write(`No model config selected for ${cwd}.\nUse: jlcode config use <name>\n`);
-    return 1;
-  }
-  if (!fake && !config.openRouterKey) {
+  if (config && !fake && !config.openRouterKey) {
     process.stderr.write(`Config "${config.name}" has no OpenRouter key. Re-add it.\n`);
     return 1;
   }
@@ -134,21 +136,18 @@ export async function runServe(args: string[]): Promise<number> {
   // Learn this model's window before the first session is built. `ensureKnown`
   // refetches out of turn when the id is missing, so a preset for a model
   // released since the cache was written doesn't quietly get the fallback.
-  if (!fake) {
+  if (config && !fake) {
     const { error } = await catalog.ensureKnown(config.model);
     if (error) process.stderr.write(`models: could not refresh the catalog — ${error}\n`);
   }
-  const windows = resolveWindows(config, catalog);
   // Where compaction will actually fire under that window (X-27). Same math the
   // sessions run, so the banner cannot drift from the behaviour — and a
   // configured threshold that had to be refused says so here, at start, rather
   // than by never compacting.
-  const bufferTokens = config.compaction?.bufferTokens;
-  const startupBudget = applyCompactorFit(
-    computeBudget(windows.window, { bufferTokens, thresholdTokens: config.compaction?.thresholdTokens }),
-    windows.compactorWindow,
-    bufferTokens,
-  );
+  const modelLines = config ? describeModel(config, catalog) : [
+    `no model config for this folder yet — open the browser and follow the setup notice`,
+    `  (or in a terminal: jlcode config add --name <name> --model <slug> --use — it asks for the key; get one at ${OPENROUTER_KEYS_URL})`,
+  ];
 
   // A port you asked for (--port or $JLCODE_PORT) is bound as asked and fails
   // loudly if it's taken; the default is free to walk to the next open one
@@ -311,21 +310,11 @@ export async function runServe(args: string[]): Promise<number> {
     : [];
   process.stderr.write(
     [
-      `JLCode dev server — ${config.name} (${config.model})${fake ? " [fake]" : ""}` +
+      `JLCode dev server${config ? ` — ${config.name} (${config.model})` : ""}${fake ? " [fake]" : ""}` +
         (pinned
-          ? `\n  pinned with --config ${pinned} — \`jlcode config model\` will not move this server`
+          ? `\n  pinned with --config ${pinned} — \`jlcode config model\` will not move this server (deleting that config hands it back to the folder's)`
           : `\n  follows this folder's config — \`jlcode config model\` applies at the next user turn`),
-      // Name the window and where it came from. `fallback` is a guess and says
-      // so — H-06 survived a month precisely because nothing ever stated this.
-      `context window ${windows.window.toLocaleString()} tokens (${describeWindowSource(windows.source)})`,
-      `compacts above ${startupBudget.threshold.toLocaleString()} tokens — ${describeThresholdSource(startupBudget)}` +
-        (startupBudget.refusedThreshold !== undefined
-          ? `\n  ⚠ compaction.thresholdTokens ${startupBudget.refusedThreshold.toLocaleString()} is not below the window — ignored`
-          : ""),
-      // What this workspace tells the agent about itself (X-15f). Injected text
-      // that nothing ever names is text nobody can debug — and a truncated file
-      // has to say so somewhere a person actually looks.
-      `project instructions: ${summarizeProjectInstructions(projectInstructionsEnabled(config), cwd)}`,
+      ...modelLines,
       `listening on ${base}  (pid ${process.pid})`,
       `  ${client}`,
       ...authLines,
@@ -356,4 +345,33 @@ export async function runServe(args: string[]): Promise<number> {
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
   });
+}
+
+/** Where someone without an OpenRouter key gets one — named in the banner and
+ *  the browser's setup notice (D-111). */
+export const OPENROUTER_KEYS_URL = "https://openrouter.ai/keys";
+
+/** The banner's model lines: the window, where compaction fires, and the
+ *  project instructions — all of which need a config to say. */
+function describeModel(config: ModelConfig, catalog: ModelCatalog): string[] {
+  const windows = resolveWindows(config, catalog);
+  const bufferTokens = config.compaction?.bufferTokens;
+  const startupBudget = applyCompactorFit(
+    computeBudget(windows.window, { bufferTokens, thresholdTokens: config.compaction?.thresholdTokens }),
+    windows.compactorWindow,
+    bufferTokens,
+  );
+  return [
+    // Name the window and where it came from. `fallback` is a guess and says
+    // so — H-06 survived a month precisely because nothing ever stated this.
+    `context window ${windows.window.toLocaleString()} tokens (${describeWindowSource(windows.source)})`,
+    `compacts above ${startupBudget.threshold.toLocaleString()} tokens — ${describeThresholdSource(startupBudget)}` +
+      (startupBudget.refusedThreshold !== undefined
+        ? `\n  ⚠ compaction.thresholdTokens ${startupBudget.refusedThreshold.toLocaleString()} is not below the window — ignored`
+        : ""),
+    // What this workspace tells the agent about itself (X-15f). Injected text
+    // that nothing ever names is text nobody can debug — and a truncated file
+    // has to say so somewhere a person actually looks.
+    `project instructions: ${summarizeProjectInstructions(projectInstructionsEnabled(config), process.cwd())}`,
+  ];
 }

@@ -444,9 +444,15 @@ export class ModelConfigMissingError extends Error {
   constructor(
     readonly configId: string,
     readonly snapshot: { name: string; model: string },
+    /** `deleted`: the branch's switch names a config that is gone (D-87).
+     *  `unbound`: the branch follows the folder default and the folder has
+     *  none — never configured, or its config was deleted (D-111). */
+    readonly reason: "deleted" | "unbound" = "deleted",
   ) {
     super(
-      `This thread's model config "${snapshot.name}" (${snapshot.model}) no longer exists — pick another model for the thread.`,
+      reason === "unbound"
+        ? "This folder has no model config — add one, or pick one for this thread."
+        : `This thread's model config "${snapshot.name}" (${snapshot.model}) no longer exists — pick another model for the thread.`,
     );
     this.name = "ModelConfigMissingError";
   }

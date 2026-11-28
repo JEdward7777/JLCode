@@ -2018,6 +2018,32 @@ processes", then a `write:` into the conversation's own `processes/` directory.
 Tier-0 by `treeHasProcesses`), and the timeout notice (covered at Tier-0). The two small "▯" glyphs under
 replies are headless Chrome lacking the font for the reply controls. They are not a P10c change.
 
+## D-111 — starting with no model config, deleting the last one · 2026-11-28 · ✅ looked good
+
+Peeked on 7801 (fake driver) with the new `peek up --empty` (a config file with no model configs and
+no bindings). Chrome came through the H-28 symlink again; the first navigate of each fresh server
+timed out once and the retry worked.
+
+- Server banner: "no model config for this folder yet — open the browser and follow the setup
+  notice", with the `config add` alternative and https://openrouter.ai/keys.
+- `d111-first-run.png` — the thread opens with an accent (not red) card: "No model is set up yet…",
+  two steps with the openrouter.ai/keys link, and **Set up a model**. The chip reads "⚠ no model";
+  the composer says "No model yet — set one up above to send." (First look: the card's text was red
+  like an error, the chip said "session", and the composer still said "model no longer exists" —
+  all fixed.)
+- `d111-setup-dialog.png` — the button opens the manager straight on a blank form with a
+  getting-started box (key link, name/model/key, "Press Create — it becomes this folder's
+  default"), and a "Get a key at openrouter.ai/keys" link under the key box.
+- `d111-created.png` — after Create: "folder default" tag and "Created "mine". It is this folder's
+  default, so threads here can use it now." (First try: the dialog vanished the moment the card
+  cleared, taking the line with it; the card now re-reads the thread on close.)
+- `d111-first-send.png` — dialog closed: chip says `peek/model` before any send (the placeholder
+  thread adopts the new default on its state read), and a message runs.
+- `d111-delete-last.png` — Delete… on the only config: "It is the last config, so no OpenRouter key
+  will be left on this machine…", no refusal.
+- `d111-after-delete.png` — deleted and closed: the same thread is back on the setup card, the
+  composer locked; `config.json` contains no `sk-or` string.
+
 ## X-62 — the model manager dialog · 2026-11-26 · ✅ looked good
 
 Peeked on 7801 (fake driver) with three configs on three keys and a hand-written catalog cache

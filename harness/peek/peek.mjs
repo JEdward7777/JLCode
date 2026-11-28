@@ -15,6 +15,7 @@
  *   node harness/peek/peek.mjs up --ctx 4000 --buffer 1000 --trigger suggest
  *   node harness/peek/peek.mjs up --rounds 3      # then `chat "loop:"` → the D-79 card
  *   node harness/peek/peek.mjs up --keep          # restart: same config + conversations
+ *   node harness/peek/peek.mjs up --empty         # no model config at all — the first run (D-111)
  *   node harness/peek/peek.mjs chat "hello there"
  *   node harness/peek/peek.mjs shot x24-normal --crop topbar
  *   node harness/peek/peek.mjs click ".tool-head" --shot x23-expanded
@@ -174,9 +175,14 @@ async function waitFor(url, label, timeoutMs = 15000) {
 /** An isolated config with exactly the compaction knobs a peek wants to pose.
  *  `contextLength`/`bufferTokens` are the two dials that decide what the
  *  compaction surfaces (and X-24's meter) actually show, so they are flags. */
-function writeConfig({ cfgDir, workDir, ctx, buffer, trigger, model, mcp, rounds }) {
+function writeConfig({ cfgDir, workDir, ctx, buffer, trigger, model, mcp, rounds, empty }) {
   fs.mkdirSync(cfgDir, { recursive: true });
   fs.mkdirSync(workDir, { recursive: true });
+  // `--empty`: no model config at all — the first run on a new machine (D-111).
+  if (empty) {
+    fs.writeFileSync(path.join(cfgDir, "config.json"), JSON.stringify({ version: 1, modelConfigs: [], folderBindings: {}, autoSafeAllowlist: [] }, null, 2));
+    return;
+  }
   const config = {
     version: 1,
     modelConfigs: [
@@ -265,7 +271,7 @@ async function cmdUp(flags) {
     // comes from this config and no network fetch is attempted (H-06/D-60).
     const model = flags.model ?? "peek/model";
     const trigger = flags.trigger ?? "suggest";
-    writeConfig({ cfgDir, workDir, ctx: flags.ctx, buffer: flags.buffer, trigger, model, mcp: flags.mcp, rounds: flags.rounds });
+    writeConfig({ cfgDir, workDir, ctx: flags.ctx, buffer: flags.buffer, trigger, model, mcp: flags.mcp, rounds: flags.rounds, empty: flags.empty });
   }
 
   const cli = path.join(REPO, "dist", "cli.js");
