@@ -3745,7 +3745,7 @@ that would let `browser_run_code_unsafe` be removed rather than merely prompted 
 **a switch to turn the tool-round pause off before starting work, not only after it has paused you (X-65)** ·
 **threads not x'd stay under "live" across a server restart or crash (X-66)** ·
 *Filed 2026-09-13 off Joshua's observed-items list — ten rows, nothing built:*
-**an old `?session=` link opens the wrong thread (X-50(1) — the other half, X-50(2), shipped)** ·
+**an old `?session=` link opens the wrong thread (X-50(1) — the other half, X-50(2), shipped); widened 2026-12-03: a history peek writes the URL too, and a pasted link opens a peek of a thread that isn't live** ·
 **the TTS control cluster — question-block 🔊, pause, speed, play-from-here, control placement, a heard mark (X-51)** ·
 **auto-safe is manual with extra steps: its allowlist has no editing surface (X-49)** ·
 **a composer note is swallowed when the pause is an `ask_user` question — reverses D-51 (X-47)** ·
