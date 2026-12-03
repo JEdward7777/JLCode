@@ -24,7 +24,7 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-12-03 (X-53 ✅ — prompt-cache TTL per model config, default 1h).** **Next free ids: D-114, X-66, H-34.** *(Filed 2026-12-03, nothing built: X-64, two prices in the top bar and the cap on the total; X-65, turn the tool-round pause off up front. H-33 gained the Wake-on-the-wrong-fork case.)*
+> **Resume block — 2026-12-03 (X-53 ✅ — prompt-cache TTL per model config, default 1h).** **Next free ids: D-114, X-67, H-34.** *(Filed 2026-12-03, nothing built: X-64, two prices in the top bar and the cap on the total; X-65, turn the tool-round pause off up front; X-66, live threads survive a restart. H-33 gained the Wake-on-the-wrong-fork case.)*
 >
 > Measured first (D-112: live probes + offline replay in `harness/cache-ttl/`; always-1h beat every adaptive rule, even a
 > perfect-foresight one, because upgrading a warm 5m cache re-writes the prefix). Built through the ratchet as X-53a (D-113):
@@ -3743,6 +3743,7 @@ that would let `browser_run_code_unsafe` be removed rather than merely prompted 
 **a pull-out terminal from the bottom of the screen, opened in the workspace folder (X-63)** ·
 **two prices in the top bar: the thread's own spend, and it plus everything under it, which the cap then means (X-64)** ·
 **a switch to turn the tool-round pause off before starting work, not only after it has paused you (X-65)** ·
+**threads not x'd stay under "live" across a server restart or crash (X-66)** ·
 *Filed 2026-09-13 off Joshua's observed-items list — ten rows, nothing built:*
 **an old `?session=` link opens the wrong thread (X-50(1) — the other half, X-50(2), shipped)** ·
 **the TTS control cluster — question-block 🔊, pause, speed, play-from-here, control placement, a heard mark (X-51)** ·
