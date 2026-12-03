@@ -24,7 +24,13 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-12-03 (X-18 ✅ — copy a reply's markdown; X-66 next, ratchet).** **Next free ids: D-114, X-67, H-34.** X-18a built through the ratchet (R1 CLEAN, 1529 green): a 📋 beside the 🔊 copies the reply's raw markdown. **Next:** X-66a (spec in "X-18 + X-66" below), then X-50(1).
+> **Resume block — 2026-12-03 (X-18 ✅ + X-66 ✅ — copy a reply's markdown; live threads survive a restart; ratchet).** **Next free ids: D-115, X-67, H-37.**
+>
+> X-18a (R1 CLEAN): a 📋 beside the 🔊 copies the reply's raw markdown. X-66a (D-114; R1 FIX → R2 CLEAN): root threads carry an
+> open/closed mark in `index.jsonl` (`{kind:"live"}`, newest wins, absent = closed), written when it changes; `serve` reopens this
+> folder's open roots at rest before it listens, each fail-safe; a server in another folder never moves this folder's marks.
+> Peeked through a `kill -9` restart. Filed from the reviews: H-34 (spend lost on reload, pre-existing), H-35 (two `serve`s in one
+> folder both restore the same threads), H-36 (X-66a leftovers). Free tiers green: **1543**. **Next:** X-50(1), which pairs with X-66.
 
 > **Resume block — 2026-12-03 (X-53 ✅ — prompt-cache TTL per model config, default 1h).** **Next free ids: D-114, X-67, H-34.** *(Filed 2026-12-03, nothing built: X-64, two prices in the top bar and the cap on the total; X-65, turn the tool-round pause off up front; X-66, live threads survive a restart. H-33 gained the Wake-on-the-wrong-fork case.)*
 >
@@ -3000,7 +3006,7 @@ the URL, a pasted link opens a peek) pairs with X-66 but is **not** in scope; it
 4. Tests (Tier-0): the button exists only with reply text; it hands `entry.text` verbatim (markdown intact,
    e.g. `**bold**`, a fenced block) to the clipboard; the fallback path. Peek it, VISUAL-LOG entry.
 
-### X-66a — root threads remember open/closed; boot reopens the open ones (server + peek)
+### X-66a — root threads remember open/closed; boot reopens the open ones (server + peek) ✅ *(2026-12-03, D-114 — R1 FIX (marks crossed folders) → R2 CLEAN; 1543 green)*
 Spec: the X-66 row in DECISIONS (Joshua's answers b, c, d and *sub-agents follow their parent*).
 1. **A persisted open/closed mark on root threads**, written at the moment it changes, never at shutdown
    (it must survive a crash): **open** when a root is created or materialized (`materialize`, history open,
@@ -3027,6 +3033,21 @@ Spec: the X-66 row in DECISIONS (Joshua's answers b, c, d and *sub-agents follow
    drives JLCode changed (it likely deserves one line: live threads survive a restart).
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
+
+- **H-36 — small X-66a leftovers.** Found 2026-12-03 by the X-66a R2 review. **OPEN.** (a) Under a stalled index (D-46)
+  `flushDurable` swallows the rejection, so a root created and x'd in this process can still have its index row queued;
+  reopening it reads the index from disk, `ownFolder` says "not ours", and no open mark is written, so after the retry lands
+  the last mark is the queued close and it isn't restored. Only under a fault already on screen. Guard: also count a root as
+  this folder's while its file has queued writes. (b) Boot is O(live roots × index size): `restoreLive` → `materialize` →
+  `ownFolder` → `workingDirOf` re-folds the whole index per root, though `liveRoots` already filtered by folder; pass a flag.
+- **H-35 — two `serve`s in the same folder both restore the same live threads.** Found 2026-12-03 by the X-66a R1 review.
+  **OPEN.** No per-folder lock, and the port fallback makes an accidental second `npx … serve` easy; each process then holds
+  its own in-memory copy over one log — the cross-process form of the X-14 hazard. Before X-66 the second started empty.
+  Nothing is written until a send in both. Wants a per-folder (or per-data-dir) lock or a "already served at <url>" refusal.
+- **H-34 — spend lost on reload.** Found 2026-12-03 by the X-66a implementer, confirmed pre-existing by R1. **OPEN.**
+  `Session`'s constructor re-seeds `spendUsd` from usage on assistant entries only, so spend that never becomes an entry
+  (auto-title, compaction summary, watchdog decide-kill) drops out on any reload — a restored thread's chip fell from
+  $0.0072 to $0.0038. Also: a thread opened under D-111's placeholder config shows $0 (no pricing). Same family as H-18.
 
 - **H-33 — a sub-agent's reply lands on whatever branch is in view, not the branch that spawned it.**
   Found 2026-12-03 (Joshua's question, confirmed by reading the code — not reproduced). **OPEN —

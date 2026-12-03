@@ -733,6 +733,15 @@ scissors" power-user risk**, never a source of internal inconsistency. **Nothing
   a *new* session; since D-82a an unswitched idle thread re-reads it each turn, and a thread's own
   model-switch entry overrides it for good — D-87); its **own** whole-tree spend (D-33, with a folder/global view summing live
   sessions); its own mode/approval, background tasks, and stop/kill controls (D-34).
+- **The live roster survives a restart or a crash (X-66, D-114).** A thread is live until it is
+  **x'd**; that open/closed mark is persisted the moment it changes, never at shutdown. At boot
+  `serve` reopens every open thread **of the folder it was started in**, at rest with its open
+  sub-agents (nothing starts; Wake resumes what was cut off). x-ing a thread closes it into
+  history, and opening it again (from history, or by sending to it) makes it live again. A thread
+  that will not load never blocks boot: it is reported and stays in history. Threads from before
+  X-66 carry no mark and count as closed. Only a thread's **own folder** sets its mark: a thread of
+  folder A opened (or x'd) from all-folders history in a `serve` started in folder B is live there
+  until that process ends, is not restored in B after a restart, and leaves A's mark untouched.
 
 ### Deferred (same mechanism, later)
 
@@ -760,7 +769,8 @@ turn or riding the queue (§26), so a correction reaches a busy child at its nex
 child going idle sends its parent a completion notice. Children use only configs **sharing the
 parent's key** (`list_models` lists them), at most the parent's permissions, and every approval goes
 to the human; questions are addressed by the model to `user` or `parent`. The whole tree is stored
-in the **root's one conversation file**; nothing auto-starts on boot, and **Wake** resumes only
+in the **root's one conversation file**; nothing auto-starts on boot (a root not x'd comes back live
+at rest with its open agents, X-66), and **Wake** resumes only
 agents the log shows as interrupted or owing a reply. Sub-agents **nest under their parent in the
 thread rail** and open in the main pane like any thread; a **closed** agent greys and sinks.
 **Brakes (D-89):** the tool-round budget resets only on human input (and can be switched off),

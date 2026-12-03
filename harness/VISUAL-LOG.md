@@ -2088,3 +2088,27 @@ block; the echo reply renders them as bold, inline code and a code block.
   the ✓ is honest there too. The row stays visible while the ✓ shows with the pointer away.
 - Still not seen in a real browser: a non-secure LAN origin with no `navigator.clipboard` at all.
   Pinned Tier-0 in `test/web-clipboard.test.ts`.
+
+## X-66a — live threads survive a restart (and a crash) · 2026-12-03 · ✅ looked good
+
+Peeked on 7823/9433 (fake driver). Made two threads, x'd the first with a real click on its
+rail ✕, then **killed the server with `kill -9`** (no `/shutdown`, no flush) and brought it back
+with `peek up --keep` — same config and data dir, a new process. The serve banner read
+`1 live thread reopened at rest (x one to close it)`.
+
+- `x66a-before-x.png` — LIVE 2 (both threads), HISTORY 0.
+- `x66a-after-x.png` — after the ✕: LIVE 1 (second thread), HISTORY 1 (first thread).
+- `x66a-after-restart.png` — after the crash and restart: LIVE 1 (the second thread), focused
+  and rendering its transcript; the x'd one is still under HISTORY only. The index held
+  `live:true` for both, then `live:false` for the x'd one, and nothing else.
+- `x66a-sent-restored.png` — clicked the restored thread, typed into the composer, Send: the
+  message and the echo reply landed on it, the card stayed put, no "pick one" / unbound state.
+- `x66a-history-promoted.png` — the case Joshua reported in X-66 c: clicked the x'd thread in
+  HISTORY (peek), typed into the peek's composer, Send. It moved into LIVE (2), **highlighted
+  and in the pane**, HISTORY 0 — no bounce to a blank or wrong-thread pane. The index gained a
+  fresh `live:true` for it.
+- Seen in passing, not X-66's: a restored thread's spend chip reads lower than it did before the
+  restart ($0.0072 → $0.0038 on the same thread). Same `materialize` path as any history open, so
+  it predates this slice. Hunch, unverified: `Session` re-seeds spend from the assistant entries'
+  usage only (`session.ts` ~753), so spend that never became an entry (the auto-title call) drops
+  out on reload. Flagged for filing, not fixed.

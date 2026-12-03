@@ -20,7 +20,7 @@ import type { McpServerStatus } from "../mcp/client.js";
 import type { Conversation, Entry } from "../conversation/types.js";
 import { base64Bytes, classifyFile } from "../tools/media.js";
 import { textMimeFor } from "../tools/file-url.js";
-import { agentConversationId, splitConversationId, type ConversationStore } from "../persist/conversation-store.js";
+import { agentConversationId, normalizeWorkingDir, splitConversationId, type ConversationStore } from "../persist/conversation-store.js";
 import { governingSwitch } from "../conversation/tree.js";
 import { NO_MODEL_CONFIG_ID, groupConfigsByKey, keyFingerprint, placeholderConfig } from "../config/operations.js";
 import { ModelConfigMissingError, SessionBusyError } from "../session/types.js";
@@ -305,7 +305,13 @@ function stateOf(session: Session): Record<string, unknown> {
   return base;
 }
 
-export function createServer(deps: ServerDeps): { app: Hono; manager: SessionManager; agents: AgentCoordinator } {
+export function createServer(deps: ServerDeps): {
+  app: Hono;
+  manager: SessionManager;
+  agents: AgentCoordinator;
+  /** Reopen this folder's live threads (X-66) — `serve` calls it once, before listening. */
+  restoreLive: () => { restored: Session[]; failed: { conversationId: string; error: string }[] };
+} {
   const app = new Hono();
   const manager = new SessionManager();
   const listConfigs = (): ModelConfig[] => {
@@ -421,6 +427,26 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
     faultListeners.delete(id);
   };
 
+  /** This folder's root conversations known to be on disk (X-66, D-114):
+   *  resumed, or written since. Only these get a closed mark when x'd — a thread never typed into
+   *  has no index row for the mark to amend (X-12b's lazy create). */
+  const persistedRoots = new Set<string>();
+  /** A root's open/closed mark (X-66, D-114), written when it changes. Not
+   *  awaited, like every projection write here: a failure stalls the index,
+   *  which the fault listener reports (D-46). */
+  const markLive = (convId: string, live: boolean): void => {
+    void deps.store.setLive(convId, live).catch(() => {});
+  };
+  /** Is this root one of **this folder's** threads (X-66, D-114)? The mark is
+   *  one per conversation but only its own folder's boot reads it, so a server
+   *  in folder B that opens or x's folder A's thread (all-folders history) must
+   *  not write it: that would decide what A restores. Same canonical compare as
+   *  history and boot (X-12). */
+  const ownFolder = (convId: string): boolean => {
+    const wd = deps.store.workingDirOf(convId);
+    return wd !== undefined && normalizeWorkingDir(wd) === normalizeWorkingDir(deps.workingDir);
+  };
+
   /** Build a session, register it, and wire persistence. Pass a loaded
    *  conversation to resume; otherwise a fresh conversation log is created. */
   function startSession(config: ModelConfig, conversation?: Conversation, opts: { agent?: boolean } = {}): Session {
@@ -474,6 +500,12 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
       if (created) return;
       created = true;
       settled(deps.store.create({ id: session.conversation.id, workingDir: deps.workingDir, configName: config.name }));
+      // A new root is open from its first write (X-66): this is the moment it
+      // gains an index row for boot to find. A sub-agent's file is its root's.
+      if (!opts.agent) {
+        persistedRoots.add(session.conversation.id);
+        markLive(session.conversation.id, true);
+      }
     };
     session.onEvent((e) => {
       if (e.type === "entry") {
@@ -513,7 +545,10 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
    * duplicate — the X-14 hazard), or a root loaded from disk with its open
    * tree. A sub-agent is reached through its root, never on its own (D-88).
    */
-  function materialize(convId: string): { session: Session; materialized: boolean } | { error: string; status: 404 | 409 } {
+  function materialize(
+    convId: string,
+    opts: { mark?: boolean } = {},
+  ): { session: Session; materialized: boolean } | { error: string; status: 404 | 409 } {
     const live = manager.list().find((s) => s.conversation.id === convId);
     if (live) return { session: live, materialized: false };
     if (splitConversationId(convId).agent !== undefined) {
@@ -524,7 +559,64 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
     const config = deps.resolveConfig() ?? placeholderConfig();
     const loaded = deps.store.load(convId);
     if (!loaded) return { error: "no such conversation", status: 404 };
-    return { session: startSession(config, loaded), materialized: true };
+    const session = startSession(config, loaded);
+    // Another folder's thread is opened here but marked nowhere: neither this
+    // open nor a later x of it may change what its own folder restores. Not
+    // restored here either — boot is this folder's threads only (X-66 b).
+    if (!ownFolder(convId)) return { session, materialized: true };
+    persistedRoots.add(convId);
+    // Back from history is open again (X-66) — a history open, a peek's first
+    // send. Boot passes `mark: false`: the mark already says open, and
+    // rewriting it every restart would only grow the index.
+    if (opts.mark !== false) markLive(convId, true);
+    return { session, materialized: true };
+  }
+
+  /**
+   * Boot (X-66, D-114): bring back every root of this folder whose mark is
+   * open, at rest, through `materialize` — so its open sub-agents come with it
+   * and nothing starts (P9f/D-96). Eager, before the server listens, so the
+   * first roster frame already lists them and no client can focus a session
+   * whose descriptor has not landed (D-85a).
+   *
+   * **Never blocks or fails boot:** each thread in its own try/catch. One that
+   * won't load (file gone, header unreadable, a session that throws while
+   * building) is logged and left in history, its mark untouched — it may load
+   * on a later boot once its cause is fixed, and opening it by hand still
+   * works. A missing model config is not a failure: D-111's placeholder opens it.
+   */
+  function restoreLive(): { restored: Session[]; failed: { conversationId: string; error: string }[] } {
+    const restored: Session[] = [];
+    const failed: { conversationId: string; error: string }[] = [];
+    let ids: string[];
+    try {
+      ids = deps.store.liveRoots(deps.workingDir);
+    } catch (err) {
+      deps.logger?.error("boot: could not read the live threads from the index", { err });
+      return { restored, failed };
+    }
+    for (const id of ids) {
+      try {
+        const got = materialize(id, { mark: false });
+        if ("error" in got) throw new Error(got.error);
+        restored.push(got.session);
+      } catch (err) {
+        const error = (err as Error).message;
+        failed.push({ conversationId: id, error });
+        deps.logger?.warn("boot: a live thread could not be reopened; it stays in history", { conversationId: id, err });
+        // A half-built session must not linger live: what failed is back in
+        // history, whole, and nowhere else.
+        const partial = manager.list().find((s) => s.conversation.id === id);
+        if (partial) {
+          try {
+            agents.close(partial);
+          } catch {
+            /* already as gone as it can get */
+          }
+        }
+      }
+    }
+    return { restored, failed };
   }
 
   /** Read-your-writes flush. `store.flush()` now rejects when a write is stalled
@@ -965,6 +1057,12 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
     // The subtree goes with it (D-34): a sub-agent with no parent left in the
     // bag would be unreachable. Its log stays, and a message revives it.
     // A sub-agent is marked closed and stays in its parent's list (P9f).
+    // x on a root is the person saying "done with this for now": it must not
+    // come back at the next boot (X-66). Written now, not at shutdown, so a
+    // crash after the x still honours it. A sub-agent keeps its own flag.
+    if (splitConversationId(session.conversation.id).agent === undefined && persistedRoots.has(session.conversation.id)) {
+      markLive(session.conversation.id, false);
+    }
     agents.close(session); // `onUnloaded` drops each from the bag
     await flushDurable();
     return c.json({ closed: true });
@@ -1469,5 +1567,5 @@ export function createServer(deps: ServerDeps): { app: Hono; manager: SessionMan
     });
   }
 
-  return { app, manager, agents };
+  return { app, manager, agents, restoreLive };
 }

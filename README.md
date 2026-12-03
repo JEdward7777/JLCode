@@ -417,6 +417,10 @@ its own sub-agents and list them (`list_agents`, closed ones left out unless it
 asks). Closing the thread you started puts it in history as before, and history
 nests its sub-agents under it.
 
+**Threads you haven't x'd survive a restart — or a crash.** `serve` puts them back
+under LIVE for the folder it was started in, at rest; x a thread when you're done
+with it and it stays in history.
+
 **After a restart, nothing starts on its own.** Open a thread from history with
 **open live** (no message needed) and its sub-agents come back with it, each
 showing how it was left: **interrupted** (cut off mid-turn), **owes a reply**

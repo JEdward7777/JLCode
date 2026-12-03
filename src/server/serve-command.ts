@@ -209,7 +209,7 @@ export async function runServe(args: string[]): Promise<number> {
   }
   // eslint-disable-next-line prefer-const
   let closeServer = (): void => {};
-  const { app } = createServer({
+  const { app, restoreLive } = createServer({
     resolveConfig,
     newSession,
     retargetSession,
@@ -264,6 +264,13 @@ export async function runServe(args: string[]): Promise<number> {
       saveConfig({ ...current, modelConfigs: configs }, paths);
     },
   });
+  // Threads not x'd come back live (X-66, D-114), at rest, before we listen:
+  // the first roster frame a browser gets already lists them. A thread that
+  // won't load is named here and stays in history; boot goes on regardless.
+  const reopened = restoreLive();
+  for (const f of reopened.failed) {
+    process.stderr.write(`live thread ${f.conversationId} could not be reopened (${f.error}) — it is still in history\n`);
+  }
   let server;
   try {
     server = await startNodeServer((req) => app.fetch(req), { host, port, fallback: !requestedPort });
@@ -316,6 +323,9 @@ export async function runServe(args: string[]): Promise<number> {
           : `\n  follows this folder's config — \`jlcode config model\` applies at the next user turn`),
       ...modelLines,
       `listening on ${base}  (pid ${process.pid})`,
+      ...(reopened.restored.length > 0
+        ? [`  ${reopened.restored.length} live thread${reopened.restored.length === 1 ? "" : "s"} reopened at rest (x one to close it)`]
+        : []),
       `  ${client}`,
       ...authLines,
       ``,

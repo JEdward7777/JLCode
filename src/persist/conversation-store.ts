@@ -333,6 +333,34 @@ export class ConversationStore {
     return this.index.append({ kind: "deleted", id: convId, deleted, ts: new Date().toISOString() });
   }
 
+  /** Mark a **root** thread open (live) or closed (x'd) — X-66, D-114. Written
+   *  at the moment it changes, never at shutdown, so a crash leaves the last
+   *  truth on disk. Lives in the index, beside titles and delete flags, so boot
+   *  reads every thread's mark from one file without opening any tree. Newest
+   *  wins; a root with no record counts as closed, so nothing run before this
+   *  existed reappears. A sub-agent's id is ignored: its open/closed state is
+   *  its own `agent-closed` flag in its tree's file (P9f), and it follows its
+   *  root. */
+  setLive(convId: string, live: boolean): Promise<void> {
+    if (splitConversationId(convId).agent !== undefined) return Promise.resolve();
+    return this.index.append({ kind: "live", id: convId, live, ts: new Date().toISOString() });
+  }
+
+  /** The root threads of `workingDir` whose newest mark is open (X-66, D-114),
+   *  oldest first — the order they were created in, which is the order the
+   *  roster had them in before the restart. Deleted threads are left out: a
+   *  masked thread is gone from the person's view (X-12b). */
+  liveRoots(workingDir: string): string[] {
+    const { rows, deleted, live } = this.foldIndex(workingDir);
+    return rows.filter((row) => live.get(row.id) === true && !deleted.get(row.id)).map((row) => row.id);
+  }
+
+  /** The folder a root thread was started in, as its index row records it
+   *  (raw; normalize to compare). Undefined for an id with no row. */
+  workingDirOf(convId: string): string | undefined {
+    return this.foldIndex().rows.find((row) => row.id === convId)?.workingDir;
+  }
+
   /** Name a conversation (X-09). Append-only like everything else: the newest
    *  title record wins, so a rename is just another append and old logs (which
    *  have none) simply stay untitled. Written to the conversation log *and* the
@@ -460,16 +488,36 @@ export class ConversationStore {
 
   /** History list, newest first, optionally filtered to a working dir (D-09). */
   list(workingDir?: string): IndexRow[] {
-    let text: string;
-    try {
-      text = fs.readFileSync(path.join(this.dir, "index.jsonl"), "utf8");
-    } catch {
-      return [];
+    const { rows, titles, deleted, trees } = this.foldIndex(workingDir);
+    for (const row of rows) {
+      const title = titles.get(row.id);
+      if (title !== undefined) row.title = title;
+      if (trees.has(row.id)) row.agents = true;
     }
+    return rows.filter((row) => !deleted.get(row.id)).reverse();
+  }
+
+  /** Fold the index: its rows in creation order (optionally one folder's), and
+   *  the per-id records that amend them, newest wins. Shared by the history
+   *  list and boot's live roots (X-66) so "this folder" means one thing. */
+  private foldIndex(workingDir?: string): {
+    rows: IndexRow[];
+    titles: Map<string, string>;
+    deleted: Map<string, boolean>;
+    trees: Set<string>;
+    live: Map<string, boolean>;
+  } {
     const rows: IndexRow[] = [];
     const titles = new Map<string, string>(); // later title records win (X-09)
     const deleted = new Map<string, boolean>(); // …as do later delete flags (X-12b)
     const trees = new Set<string>(); // roots with sub-agents (P9f)
+    const live = new Map<string, boolean>(); // …and open/closed marks (X-66)
+    let text: string;
+    try {
+      text = fs.readFileSync(path.join(this.dir, "index.jsonl"), "utf8");
+    } catch {
+      return { rows, titles, deleted, trees, live };
+    }
     // Compare canonical dirs, not raw strings (X-12). Rows written before
     // `create()` normalized are the reason this resolves each row rather than
     // only the filter; the cache keeps that to one syscall per distinct dir.
@@ -488,6 +536,10 @@ export class ConversationStore {
         if (typeof r.id === "string") deleted.set(r.id, r.deleted !== false);
         continue;
       }
+      if (r.kind === "live") {
+        if (typeof r.id === "string") live.set(r.id, r.live === true);
+        continue;
+      }
       if (typeof r.id !== "string" || typeof r.workingDir !== "string") continue;
       if (wanted !== undefined && normalizeWorkingDir(r.workingDir, dirCache) !== wanted) continue;
       rows.push({
@@ -496,12 +548,7 @@ export class ConversationStore {
         createdAt: typeof r.createdAt === "string" ? r.createdAt : "",
       });
     }
-    for (const row of rows) {
-      const title = titles.get(row.id);
-      if (title !== undefined) row.title = title;
-      if (trees.has(row.id)) row.agents = true;
-    }
-    return rows.filter((row) => !deleted.get(row.id)).reverse();
+    return { rows, titles, deleted, trees, live };
   }
 
   async flush(): Promise<void> {

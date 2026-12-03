@@ -125,8 +125,13 @@ Two OS-level locations, both overridable by env, both outside the project:
   A single hand-editable `config.json`: model configurations (incl. keys, restrictive perms),
   per-directory last-used bindings, the Auto-safe allowlist, global prefs.
 - **Data store** — `${JLCODE_DATA_DIR:-$XDG_DATA_HOME/jlcode (\~/.local/share/jlcode)}`:
-  - `conversations/` — one **append-only JSONL log per conversation** (D-37) + `index.json`
-    (working-dir → convo ids for the history filter). Plus a per-conversation **debug journal**.
+  - `conversations/` — one **append-only JSONL log per conversation** (D-37) + `index.jsonl`
+    (working-dir → convo ids for the history filter, folded newest-wins with title, delete,
+    tree and **live** records). Plus a per-conversation **debug journal**.
+    A root's **live** record (X-66, D-114) is its open/closed mark: open on its first write and
+    on every revival (`materialize`), closed when it is x'd. `serve` reads the marks at boot
+    (`store.liveRoots(cwd)`, no tree opened to find them) and `restoreLive()` materializes each
+    open root of that folder, at rest, before it listens — one try/catch per thread.
   - `logs/` — the rotating app-global **diagnostic log** (§9).
 
 Windows/macOS: use the platform config/data dirs; `JLCODE_CONFIG_DIR` / `JLCODE_DATA_DIR`
