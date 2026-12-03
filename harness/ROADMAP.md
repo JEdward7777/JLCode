@@ -24,6 +24,14 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-03 (D-112 — X-53 cache TTL designed and measured; nothing built).** **Next free ids: D-113, X-64, H-34.**
+>
+> Joshua's rule: before each send, replay the chain's history as all-5m and as all-1h and use the cheaper. Live: OpenRouter
+> passes `ttl:"1h"` (2.00× write), returns `cache_write_tokens`, and upgrading 5m→1h on a warm cache re-writes the whole
+> prefix (downgrade is free). Offline replay over 21 threads: all-5m $162 · all-1h $95 · the rule $118. **Next:** Joshua
+> picks rule-as-designed vs default-1h-with-free-downgrade, then build (`cache-breakpoints.ts` + `mapUsage`). Scripts and
+> results in `harness/cache-ttl/`.
+
 > **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-64, H-34.** *(Filed 2026-12-03, nothing built: X-63, a pull-out terminal; H-33, a sub-agent's reply lands on the branch in view — open design question.)*
 >
 > Joshua: allow deleting every config (a shared machine) and the `--config`-pinned one; start with no
@@ -3697,7 +3705,7 @@ that would let `browser_run_code_unsafe` be removed rather than merely prompted 
 **auto-safe is manual with extra steps: its allowlist has no editing surface (X-49)** ·
 **a composer note is swallowed when the pause is an `ask_user` question — reverses D-51 (X-47)** ·
 **`run_command` cannot say *why* it is running what it is running (X-48)** ·
-the 5-minute cache TTL is the wrong one for a thread that shells out (X-53) ·
+the 5-minute cache TTL is the wrong one for a thread that shells out (X-53 — designed + measured, D-112; build pending Joshua's pick) ·
 the unexplained full-prefix cache break in `cv_3281bc4bdbce`, residue of D-81 (X-52) ·
 how long a finished command took (X-54) ·
 the model chip still tail-cuts in the rail — X-29/D-71's surviving surface, **peek before fixing** (X-46) ·
