@@ -24,7 +24,7 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-64, H-33.** *(X-63 filed 2026-12-03: a pull-out terminal — idea only.)*
+> **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-64, H-34.** *(Filed 2026-12-03, nothing built: X-63, a pull-out terminal; H-33, a sub-agent's reply lands on the branch in view — open design question.)*
 >
 > Joshua: allow deleting every config (a shared machine) and the `--config`-pinned one; start with no
 > config and set everything up in the browser, with an obvious path and an OpenRouter link. **Built
@@ -2935,6 +2935,27 @@ Same method as Phase 9 follow-ups (above), adapted:
    each test is for.
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
+
+- **H-33 — a sub-agent's reply lands on whatever branch is in view, not the branch that spawned it.**
+  Found 2026-12-03 (Joshua's question, confirmed by reading the code — not reproduced). **OPEN —
+  observation; Joshua is still thinking, design not settled. Don't build without his call.** The agent
+  tree is per *session*, not per branch: `deliver()` (`src/session/agents.ts`) puts a child's message or
+  finished notice in the parent session's one inbox (`Session.receive`), recording no branch. If the
+  parent's turn is still running it arrives on the pinned branch (D-54) — correct. If the parent is idle
+  (it spawned, ended its turn, and Joshua went up the tree and forked), `openTurn()` pins the new turn to
+  `activeLeaf`, so the notice opens a turn **on the fork**, which may hold no record of the spawn; the
+  fork can even `send_message` the child, since membership is per session. The spawning branch never
+  hears back.
+  *Why it's not a simple fix (Joshua):* "the branch that spawned it" is only a definite target when the
+  fork is *above* the spawn. A fork *below* the spawn leaves two (or more) branches that both hold the
+  spawn, and no right answer. Options raised, none chosen:
+  (1) definite target → that branch; ambiguous → the active branch;
+  (2) the child replies to the last branch that talked to it — but a fork made after that point is
+  ambiguous again;
+  (3) tell the child the parent has split and let **it** choose where its message goes;
+  (4) further out (an X item when it firms up): agents fork themselves or their children, then address a
+  specific child fork, or a specific fork of themselves. Related: X-14 (several live forks of one
+  conversation), D-54, D-88, SPEC §27.
 
 - **H-32 — test files leak temp dirs.** Found 2026-11-26 by the P10c implementer. **OPEN.** A full
   `npm test` leaves `jlcode-intr-*`, `jlcode-spend-*` and `jlcode-auth-*` dirs in the system temp dir
