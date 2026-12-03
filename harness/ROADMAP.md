@@ -24,6 +24,8 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-03 (X-18 ✅ — copy a reply's markdown; X-66 next, ratchet).** **Next free ids: D-114, X-67, H-34.** X-18a built through the ratchet (R1 CLEAN, 1529 green): a 📋 beside the 🔊 copies the reply's raw markdown. **Next:** X-66a (spec in "X-18 + X-66" below), then X-50(1).
+
 > **Resume block — 2026-12-03 (X-53 ✅ — prompt-cache TTL per model config, default 1h).** **Next free ids: D-114, X-67, H-34.** *(Filed 2026-12-03, nothing built: X-64, two prices in the top bar and the cap on the total; X-65, turn the tool-round pause off up front; X-66, live threads survive a restart. H-33 gained the Wake-on-the-wrong-fork case.)*
 >
 > Measured first (D-112: live probes + offline replay in `harness/cache-ttl/`; always-1h beat every adaptive rule, even a
@@ -2976,6 +2978,53 @@ adaptive rule, including one with perfect foresight. So: **a fixed per-config se
    its thread's TTL.
 6. **Docs:** SPEC/ARCHITECTURE wherever prompt caching (D-26) is described; nothing in README unless how Joshua
    runs JLCode changed.
+
+## X-18 + X-66 — copy a reply's markdown; live threads survive a restart (run as the ratchet, two slices)
+
+Joshua, 2026-12-03: *"go ahead with X-18 then X-66"*, then *"Use the ratchet"*. X-50(1) (every view writes
+the URL, a pasted link opens a peek) pairs with X-66 but is **not** in scope; it is next in line.
+
+**Baseline:** `npm run build && npm test` → 1517 green (2026-12-03). **Next free ids:** D-114, X-67, H-34.
+**Stop point:** both slices committed and pushed. No paid tier: both are Tier-0 + a peek.
+
+### X-18a — copy a reply's markdown source (UI, Tier-0 + peek) ✅ *(2026-12-03 — R1 CLEAN; 1529 green)*
+1. A **copy** button in an assistant reply's `.msg-tools` row, beside the 🔊, shown when there is reply
+   text. *Built:* gated on `entry.text.trim()`, not the 🔊's `plainText` check, so a reply that is only
+   markdown punctuation (`---`) still offers 📋 — its source is still worth copying. It copies **`entry.text`, the raw markdown source**, never the rendered
+   HTML or `innerText`. That is the whole point: selecting the rendered reply loses the markdown.
+2. `navigator.clipboard.writeText`, with a fallback for a non-secure context (D-40 `serve` on a LAN address
+   over plain http has no `navigator.clipboard`): a hidden textarea + `document.execCommand("copy")`. Brief
+   visible confirmation on the button (e.g. ✓ for ~1.5 s); a failure says so rather than looking copied.
+3. Reasoning notes are out of scope (the row asks for the reply). Streaming replies are out of scope: the
+   button sits on the settled entry, like the 🔊.
+4. Tests (Tier-0): the button exists only with reply text; it hands `entry.text` verbatim (markdown intact,
+   e.g. `**bold**`, a fenced block) to the clipboard; the fallback path. Peek it, VISUAL-LOG entry.
+
+### X-66a — root threads remember open/closed; boot reopens the open ones (server + peek)
+Spec: the X-66 row in DECISIONS (Joshua's answers b, c, d and *sub-agents follow their parent*).
+1. **A persisted open/closed mark on root threads**, written at the moment it changes, never at shutdown
+   (it must survive a crash): **open** when a root is created or materialized (`materialize`, history open,
+   a peek's first send), **closed** when it is x'd (`POST /session/:id/close` on a root). Newest wins.
+   Prefer somewhere boot can read **without loading every tree** (the store's index already carries
+   per-conversation records); the implementer picks and records it as **D-114**.
+2. **Migration:** a root with no mark counts as **closed**. Nothing run before this change reappears.
+3. **At boot (`serve`)**: reopen every root whose mark is open **and** whose `workingDir` is the folder
+   `serve` was started in, at rest, through the same path as `materialize` (its open sub-agents come with
+   it; nothing auto-starts, P9f/D-96). **Eager is the default call** (simpler: no dormant roster state,
+   so no new path to the D-85a focus bug); it runs so that it **never blocks or fails boot**: each thread
+   in its own try/catch, a thread that won't load (missing/corrupt file, missing model config — D-111
+   placeholder rules apply) is logged and left in history, and its mark is left alone. If the implementer
+   finds eager genuinely costly, lazy is allowed by Joshua, but then it must obey D-85a (never focus a
+   session whose descriptor hasn't landed).
+4. **Sub-agents follow their parent:** no change to their own closed flags; x-ing a root takes the subtree
+   out of live (already true), reopening it brings back its open agents (already true via `loadTree`).
+5. Tests (Tier-0): mark written on create/open/close; absent mark = closed; boot reopens only open roots
+   of this folder; a broken thread doesn't stop the others or boot; a root's open sub-agents return and
+   closed ones don't; a "crash" (no clean shutdown) still restores. **Peek after a real restart**: start,
+   make two threads, x one, restart `serve`, see the other under live, open it, send to it — no bounce
+   into an invalid state (Joshua's report on X-66 c). VISUAL-LOG entry.
+6. Docs: SPEC/ARCHITECTURE where the live roster and closing are described; README only if how Joshua
+   drives JLCode changed (it likely deserves one line: live threads survive a restart).
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 

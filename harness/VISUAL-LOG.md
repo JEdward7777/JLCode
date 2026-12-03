@@ -2069,3 +2069,22 @@ Peeked on 7801 (fake driver) with three configs on three keys and a hand-written
   dialog: on closing, the same tab shows the "model no longer exists — pick one" card with the gear.
   (First attempt showed nothing until a reload; the dialog now refreshes the thread's state after a
   change.)
+
+## X-18a — copy a reply's markdown source · 2026-12-03 · ✅ looked good
+
+Peeked on 7821/9431 (fake driver). Sent a message with `**bold**`, `` `code` `` and a fenced `ts`
+block; the echo reply renders them as bold, inline code and a code block.
+
+- `x18a-hover.png` — hovering the reply: the `.msg-tools` row reads 🔊 📋 ⓘ, the 📋 (title
+  "copy markdown") sitting beside the speaker as asked. The glyph renders in headless Chrome (no
+  empty box, unlike ⓘ in X-62).
+- `x18a-copied.png` — hover, then a real click on the 📋: the button turned into an accent ✓
+  within the 300 ms settle. The ✓ is only drawn when `copyText` resolved `true`, i.e. the browser
+  accepted the write (on `localhost`, a secure context, so the async API path).
+- **Reviewer's peek (7822/9432) read the clipboard back** over CDP (`Browser.grantPermissions` +
+  `navigator.clipboard.readText()`): byte-identical to the entry's `text` from `GET /session/:id`,
+  bold, inline code, list and fence intact. With `writeText` stubbed to reject, the fallback ran
+  after the `await` and still landed the markdown (a `SENTINEL` written first was replaced), so
+  the ✓ is honest there too. The row stays visible while the ✓ shows with the pointer away.
+- Still not seen in a real browser: a non-secure LAN origin with no `navigator.clipboard` at all.
+  Pinned Tier-0 in `test/web-clipboard.test.ts`.

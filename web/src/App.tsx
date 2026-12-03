@@ -6,6 +6,7 @@ import { abbreviatePath, folderName, tabTitle } from "./workspace";
 import { newAttentionMemory, stepAttention } from "./attention";
 import { createBlipper } from "./blip";
 import { createSpeaker, newAutoReadMemory, plainText, stepAutoRead } from "./tts";
+import { copySource, copyText } from "./clipboard";
 import { pathToLeaf, childrenOf, leafOf } from "./tree";
 import { needsViewResync } from "./session-state";
 import { fitModelLabel } from "./model-label";
@@ -3583,7 +3584,8 @@ interface BranchNav {
 
 /** One rendered turn (user or assistant entry) with the P5d affordances: branch
  *  arrows when it has siblings (D-10/D-17), a pencil to edit-fork a user message,
- *  a per-turn journal expander (D-15), and a TTS button on assistant replies. */
+ *  a per-turn journal expander (D-15), and TTS + copy-markdown (X-18) buttons on
+ *  assistant replies. */
 function Message({
   entry,
   branch,
@@ -3612,6 +3614,19 @@ function Message({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(entry.text ?? "");
   const [showJournal, setShowJournal] = useState(false);
+  // X-18: the copy button's transient answer. A clipboard write is silent, so
+  // without it a copy that worked and one that didn't look the same.
+  const [copyState, setCopyState] = useState<"idle" | "ok" | "fail">("idle");
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (copyTimer.current) clearTimeout(copyTimer.current); }, []);
+  const copyReply = useCallback((text: string) => {
+    void copyText(text).then((ok) => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      setCopyState(ok ? "ok" : "fail");
+      // A failure stays up longer: it is the one you need to read.
+      copyTimer.current = setTimeout(() => setCopyState("idle"), ok ? 1500 : 3000);
+    });
+  }, []);
 
   const arrows = branch ? (
     <span className="branch">
@@ -3677,6 +3692,8 @@ function Message({
   const speakingReply = speakingId === entry.id;
   const speakingReasoning = speakingId === reasoningKey;
   const spokenReply = plainText(entry.text ?? "");
+  // X-18: the markdown source, not the rendered bubble — that is the point.
+  const copyable = copySource(entry);
   return (
     <div className="msg assistant">
       {entry.reasoningText ? (
@@ -3715,6 +3732,15 @@ function Message({
             onClick={() => onSpeak(entry.id, entry.text ?? "")}
           >
             {speakingReply ? "◼" : "🔊"}
+          </button>
+        ) : null}
+        {copyable !== null ? (
+          <button
+            className={`icon copy ${copyState === "ok" ? "copied" : copyState === "fail" ? "copy-failed" : ""}`}
+            title={copyState === "ok" ? "copied" : copyState === "fail" ? "copy failed — the browser refused the clipboard" : "copy markdown"}
+            onClick={() => copyReply(copyable)}
+          >
+            {copyState === "ok" ? "✓" : copyState === "fail" ? "✗" : "📋"}
           </button>
         ) : null}
         <button

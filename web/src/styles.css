@@ -1447,6 +1447,19 @@ body.row-resizing {
 .icon.on {
   color: var(--accent);
 }
+/* X-18: the copy button answers for a moment — ✓ in the accent, ✗ in danger —
+   because a clipboard write is otherwise silent either way. */
+.icon.copied {
+  color: var(--accent);
+}
+.icon.copy-failed {
+  color: var(--danger);
+}
+/* …and stays visible while it does: on a phone there is no hover to hold the
+   row up, and the answer is the part you need to see. */
+.msg-tools:has(.icon.copied, .icon.copy-failed) {
+  opacity: 1;
+}
 .arrow:disabled {
   opacity: 0.3;
   cursor: default;
