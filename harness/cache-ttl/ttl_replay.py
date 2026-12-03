@@ -19,6 +19,8 @@ Columns / totals keys:
   pa       + upgrade penalty when the 5m entry is warm  la (lapse$)  upgrade only once the 5m entry lapsed
   nw (now$) history *including* the gap before this send, with the upgrade penalty
   iv       1h for a chain's first K calls, then nw      (iv only in the TOTAL line)
+  or       ORACLE: 1h exactly when the pause after this call exceeds 5m (knows the future)
+  ef       ORACLE, sticky: as `or`, but never steps back down once on 1h
   rk (rt1h$) 1h for the root agent, 5m for every sub-agent; *_root/*_kid split 5m and 1h by who called
 Switch rule, measured live (ttl_probe.py): a 1h lookup does NOT match a 5m entry (upgrade while warm
 re-writes the whole prefix at 2x); a 5m lookup DOES match a 1h entry (downgrade is free).
@@ -87,6 +89,11 @@ def analyse(f, out):
         calls.append(dict(e=e, start=start, prev=prev, reset=reset, model=model,
                           agent=e.get('agent') or 'root'))
     if not calls: return
+    nextgap = {}
+    for c in calls:
+        if c['prev'] is not None:
+            pid = c['prev']['id']; g = c['start'] - ts(c['prev']['ts'])
+            nextgap[pid] = max(nextgap.get(pid, 0), g)
     # per-chain state keyed by previous call id
     state = {}   # call id -> dict(policy -> (start, ttl))
     totals = collections.Counter(); hist = collections.defaultdict(lambda: [0.0, 0.0])
@@ -131,7 +138,7 @@ def analyse(f, out):
         if c['agent'] in lastpick and lastpick[c['agent']] != nw: switches += 1
         lastpick[c['agent']] = nw
         rec = {}
-        for name, ttl in (('5m', T5), ('1h', T60), ('ad', naive), ('pa', pa), ('la', la), ('nw', nw), ('iv', iv), ('rk', T60 if c['agent'] == 'root' else T5)):
+        for name, ttl in (('5m', T5), ('1h', T60), ('ad', naive), ('pa', pa), ('la', la), ('nw', nw), ('iv', iv), ('rk', T60 if c['agent'] == 'root' else T5), ('or', T60 if nextgap.get(e['id'], 0) > 300 else T5), ('ef', T60 if (nextgap.get(e['id'], 0) > 300 or (ps is not None and ps['ef'][1] == T60)) else T5)):
             if ps:
                 pstart, pttl = ps[name]
                 hit = (c['start'] - pstart) <= pttl and (ttl == T5 or pttl == T60)
