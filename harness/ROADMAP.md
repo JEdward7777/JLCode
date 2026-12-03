@@ -24,7 +24,7 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-63, H-33.**
+> **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-64, H-33.** *(X-63 filed 2026-12-03: a pull-out terminal — idea only.)*
 >
 > Joshua: allow deleting every config (a shared machine) and the `--config`-pinned one; start with no
 > config and set everything up in the browser, with an obvious path and an OpenRouter link. **Built
@@ -3668,6 +3668,8 @@ that would let `browser_run_code_unsafe` be removed rather than merely prompted 
 > question starts. The filed-and-fixed entries above carry the reasoning.
 
 **Still open:**
+*Filed 2026-12-03:*
+**a pull-out terminal from the bottom of the screen, opened in the workspace folder (X-63)** ·
 *Filed 2026-09-13 off Joshua's observed-items list — ten rows, nothing built:*
 **an old `?session=` link opens the wrong thread (X-50(1) — the other half, X-50(2), shipped)** ·
 **the TTS control cluster — question-block 🔊, pause, speed, play-from-here, control placement, a heard mark (X-51)** ·
