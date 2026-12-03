@@ -69,9 +69,14 @@ export class OpenRouterClient implements LlmDriver {
     // Breakpoints go on *this* copy only (D-26). `req.messages` stays untouched,
     // so the caller's transcript — and the D-24 request signature derived from it —
     // never sees a marker that can't change the model's output anyway.
+    //
+    // `cacheTtl` is ours, not OpenRouter's (X-53): it is taken off here so the
+    // spread can't put an unknown top-level field on the wire, and spent where
+    // it means something — on the markers.
+    const { cacheTtl, ...wire } = req;
     const body = JSON.stringify({
-      ...req,
-      messages: applyCacheBreakpoints(req.messages, req.model),
+      ...wire,
+      messages: applyCacheBreakpoints(req.messages, req.model, cacheTtl),
       stream: true,
       stream_options: { include_usage: true },
       usage: { include: true },

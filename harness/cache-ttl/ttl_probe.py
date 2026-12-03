@@ -19,7 +19,7 @@ def part(text, ttl):
 
 def call(parts, label):
     body = {"model": MODEL, "max_tokens": 5, "usage": {"include": True},
-            "provider": {"order": ["Anthropic"], "allow_fallbacks": False},
+            "provider": {"order": [os.environ.get("PROV", "Anthropic")], "allow_fallbacks": False},
             "messages": [{"role": "system", "content": parts},
                          {"role": "user", "content": "Reply with OK."}]}
     req = urllib.request.Request("https://openrouter.ai/api/v1/chat/completions",

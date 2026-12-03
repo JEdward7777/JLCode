@@ -5,7 +5,9 @@
  * never in the project.
  */
 
-import type { ProviderRouting } from "../llm/types.js";
+import type { CacheTtl, ProviderRouting } from "../llm/types.js";
+
+export type { CacheTtl };
 
 export const CONFIG_VERSION = 1;
 
@@ -28,6 +30,9 @@ export const REASONING_EFFORTS: readonly ReasoningEffort[] = [
   "high",
   "adaptive",
 ];
+
+/** Prompt-cache TTLs a config may pick (X-53, D-112); absent means `"1h"`. */
+export const CACHE_TTLS: readonly CacheTtl[] = ["1h", "5m"];
 
 /** Compaction trigger modes (SPEC §15, D-27). */
 export type CompactionTrigger = "auto" | "manual" | "suggest" | "cancelable" | "hard";
@@ -161,6 +166,14 @@ export interface ModelConfig {
    *  a replay the new backend rejects is the price of it. Set with
    *  `config set --provider <endpoint>` (D-86a); richer blocks are hand-edited. */
   provider?: ProviderRouting;
+  /** How long the provider keeps this config's prompt cache (X-53, D-112).
+   *  **Absent = `"1h"`**; `"5m"` sends the bare marker JLCode sent before X-53.
+   *  A 1h write costs 2x base input against 1.25x, and buys surviving a pause
+   *  of up to an hour — measured cheaper on every replayed workload but a
+   *  thread with no pause over five minutes at all. Every call that re-sends a
+   *  thread's prefix uses it, since a 1h lookup misses a 5m entry. A no-op on
+   *  models that take no cache markers (only Anthropic's do). */
+  cacheTtl?: CacheTtl;
   compaction?: CompactionSettings;
   /** Per-turn environment details (X-25). Absent = defaults, i.e. stamped. */
   environment?: EnvironmentSettings;

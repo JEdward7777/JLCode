@@ -39,6 +39,11 @@ function mapUsage(u: any): Usage {
     totalTokens: u?.total_tokens,
     cachedTokens: u?.prompt_tokens_details?.cached_tokens,
   };
+  // Cache writes (X-53, D-112). Set only when reported, so a usage that never
+  // carried the field — every non-Anthropic route, every recorded fixture —
+  // keeps exactly the shape it had.
+  const writes = u?.prompt_tokens_details?.cache_write_tokens;
+  if (typeof writes === "number") usage.cacheWriteTokens = writes;
   // OpenRouter reports authoritative spend in `cost` when asked (D-33).
   if (typeof u?.cost === "number") usage.costUsd = u.cost;
   return usage;

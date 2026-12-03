@@ -16,7 +16,7 @@
  * server, and the dialog handles it as keep / copy-from / new (see manage.ts).
  */
 import type { ModelConfig, CompactionTrigger } from "./types.js";
-import { APPROVAL_POLICIES, MODES, REASONING_EFFORTS } from "./types.js";
+import { APPROVAL_POLICIES, CACHE_TTLS, MODES, REASONING_EFFORTS } from "./types.js";
 
 export type FieldType =
   | "text" // one line
@@ -183,6 +183,16 @@ export const MODEL_CONFIG_FIELDS: readonly FieldSpec[] = [
     type: "json",
     advanced: true,
     section: "Routing & pricing",
+  },
+  {
+    key: "cacheTtl",
+    label: "Prompt-cache lifetime",
+    help: "How long the provider keeps this conversation cached between messages. 1h: each new piece costs 2× the normal input price to cache (vs 1.25× for 5m), but the cache survives a pause of up to an hour — a long command, a coffee break, waiting on a sub-agent. 5m: cheaper to write, but any pause over five minutes re-sends the whole conversation at full price. Blank = 1h. Only Claude models use it; others ignore it.",
+    type: "enum",
+    options: CACHE_TTLS,
+    advanced: true,
+    section: "Routing & pricing",
+    defaultHint: "1h",
   },
   {
     key: "pricing.promptPerMTok",
@@ -355,6 +365,7 @@ export const COVERAGE: DeepRequired<Omit<ModelConfig, "provider">> & { provider:
   autoRetitle: false,
   acceptsImages: false,
   provider: {},
+  cacheTtl: "1h",
   compaction: {
     model: "",
     auto: false,

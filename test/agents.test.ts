@@ -659,6 +659,22 @@ describe("spawn_agent's model is checked live against the caller's key", () => {
   });
 });
 
+describe("a sub-agent's calls use its own thread's prompt-cache TTL (X-53, D-112)", () => {
+  it("the child runs on its config's 5m while the root stays on the default 1h", async () => {
+    seed();
+    editConfig(seeded.sonnet.id, { cacheTtl: "5m" });
+    const { app, manager, agents } = makeServer();
+    const first = await post(app, "/chat", { text: "spawn@sonnet: say hi" });
+    await agents.idle();
+    const root = manager.get(first.json.sessionId as string)!;
+    expect(childrenOf(manager, root)[0]!.config.model).toBe(SONNET);
+
+    const ttls = (model: string) => [...new Set(requests.filter((r) => r.req.model === model).map((r) => r.req.cacheTtl))];
+    expect(ttls(SONNET)).toEqual(["5m"]);
+    expect(ttls(OPUS)).toEqual(["1h"]);
+  });
+});
+
 describe("spawn_agent's model: a name, or an unambiguous model id (X-59)", () => {
   /** One more config on disk, priced and full-auto like the seeded ones. */
   function addConfig(name: string, model: string, key = KEY_A): ModelConfig {
@@ -1136,6 +1152,8 @@ describe("the brakes' config fields (D-89)", () => {
     const derived = deriveModelConfig(source, { model: SONNET, name: "x" });
     expect(derived.commands).toEqual({ agentDepth: 1, agentConcurrency: 8 });
     expect(nonDefaultSettings(source)).toEqual(expect.arrayContaining(["agentDepth:1", "agentConcurrency:8"]));
+    expect(nonDefaultSettings({ ...source, cacheTtl: "5m" })).toContain("cacheTtl:5m");
+    expect(nonDefaultSettings({ ...source, cacheTtl: "1h" })).not.toContain("cacheTtl:5m");
     expect(nonDefaultSettings({ ...source, commands: { agentDepth: 0, agentConcurrency: 0 } })).toEqual(
       expect.arrayContaining(["agents:off", "agentConcurrency:off"]),
     );

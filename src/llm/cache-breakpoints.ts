@@ -3,9 +3,10 @@
  *
  * This is the *input-token* discount the provider gives for a repeated prefix —
  * distinct from the local content-addressed response cache (D-24). Anthropic
- * bills a cached prefix at ~0.1x input, and a cache write at 1.25x, so on a long
- * agentic conversation (where every turn resends the whole transcript) this is
- * the single biggest cost lever there is.
+ * bills a cached prefix at ~0.1x input, and a cache write at 1.25x (5-minute
+ * TTL) or 2x (1-hour TTL, the default since X-53/D-112), so on a long agentic
+ * conversation (where every turn resends the whole transcript) this is the
+ * single biggest cost lever there is.
  *
  * Placement lives *here*, at the wire boundary, and deliberately not in
  * `buildWireMessages`: `requestSignature` (D-24) hashes `req.messages`, so
@@ -26,7 +27,37 @@
  * is exactly the bug this file fixes: JLCode declared the field, never set it,
  * and would have had it ignored anyway.
  */
-import type { ChatMessage, ContentPart } from "./types.js";
+import type { CacheTtl, ChatMessage, ContentPart } from "./types.js";
+
+/**
+ * The TTL a request gets when nothing says otherwise (X-53, D-112): **1 hour**.
+ * Measured, not guessed — replaying 21 threads' journals, always-1h cost 41%
+ * less than always-5m and beat every adaptive rule, a perfect-foresight oracle
+ * included. A 1h write costs 2x base input against 5m's 1.25x, but one lapsed
+ * 5m entry re-writes the *whole* prefix, and JLCode threads pause (long
+ * commands, waiting on a person or a sub-agent) far more often than the ~2%
+ * break-even.
+ */
+export const DEFAULT_CACHE_TTL: CacheTtl = "1h";
+
+/**
+ * The TTL a config value actually means on the wire. Only an explicit `"5m"`
+ * opts out; absent — or anything a hand-edit left that isn't a TTL — is the
+ * default, because Anthropic 400s on a `ttl` it doesn't know and the
+ * registry (`src/config/fields.ts`) is what refuses bad values at the door.
+ */
+export function effectiveCacheTtl(ttl: unknown): CacheTtl {
+  return ttl === "5m" ? "5m" : DEFAULT_CACHE_TTL;
+}
+
+/** The marker itself. `"5m"` is the bare `{"type":"ephemeral"}` JLCode has
+ *  always sent, byte for byte — Anthropic's default TTL — so a config that opts
+ *  out gets exactly the pre-X-53 wire. */
+type CacheControl = { type: "ephemeral"; ttl?: "1h" };
+
+function cacheControl(ttl: CacheTtl): CacheControl {
+  return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
+}
 
 /**
  * A content part as it goes on the wire: a transcript part (D-78f) plus the
@@ -34,7 +65,7 @@ import type { ChatMessage, ContentPart } from "./types.js";
  * change `requestSignature` and throw away a test cache we paid real money for —
  * the reason placement lives in this file at all.
  */
-export type WirePart = ContentPart & { cache_control?: { type: "ephemeral" } };
+export type WirePart = ContentPart & { cache_control?: CacheControl };
 
 /** A message as it goes on the wire: content may be parts once we mark it. */
 export type WireMessage = Omit<ChatMessage, "content"> & {
@@ -84,11 +115,11 @@ function markable(msg: ChatMessage): boolean {
  * text part would leave the images that follow it outside the cached prefix,
  * which is the expensive half of the message.
  */
-function mark(msg: ChatMessage): WireMessage {
+function mark(msg: ChatMessage, control: CacheControl): WireMessage {
   const { content, ...rest } = msg;
   const parts: WirePart[] =
     typeof content === "string" ? [{ type: "text", text: content }] : [...(content as ContentPart[])];
-  parts[parts.length - 1] = { ...parts[parts.length - 1]!, cache_control: { type: "ephemeral" } };
+  parts[parts.length - 1] = { ...parts[parts.length - 1]!, cache_control: { ...control } };
   return { ...rest, content: parts };
 }
 
@@ -99,9 +130,20 @@ function plain(msg: ChatMessage): WireMessage {
 /**
  * Return the messages with cache breakpoints applied. Pure — the input array is
  * not mutated, so the caller's transcript (and its D-24 hash) is untouched.
+ *
+ * **One TTL per request** (X-53, D-112): every marker carries the same one.
+ * Anthropic requires 1h markers to precede 5m ones; a single TTL satisfies that
+ * by construction. The caller passes the *thread's* TTL on every call that
+ * re-sends its prefix, because a 1h lookup does not match a 5m entry (measured)
+ * — mixing them on one prefix forfeits the cache.
  */
-export function applyCacheBreakpoints(messages: ChatMessage[], model: string): WireMessage[] {
+export function applyCacheBreakpoints(
+  messages: ChatMessage[],
+  model: string,
+  ttl?: CacheTtl,
+): WireMessage[] {
   if (!supportsCacheControl(model)) return messages.map(plain);
+  const control = cacheControl(effectiveCacheTtl(ttl));
 
   const indices = new Set<number>();
 
@@ -145,5 +187,5 @@ export function applyCacheBreakpoints(messages: ChatMessage[], model: string): W
     if (i >= 0 && indices.size < MAX_BREAKPOINTS) indices.add(i);
   }
 
-  return messages.map((msg, i) => (indices.has(i) ? mark(msg) : plain(msg)));
+  return messages.map((msg, i) => (indices.has(i) ? mark(msg, control) : plain(msg)));
 }

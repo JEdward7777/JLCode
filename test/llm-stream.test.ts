@@ -42,6 +42,34 @@ describe("chunkToEvents + accumulate", () => {
     expect(result.usage?.totalTokens).toBe(7);
   });
 
+  it("reads cache writes beside cache reads (X-53, D-112), and adds no key when absent", () => {
+    // The shape OpenRouter returned on the D-112 live probe (Anthropic route).
+    const [ev] = chunkToEvents({
+      usage: {
+        prompt_tokens: 27_200,
+        completion_tokens: 12,
+        total_tokens: 27_212,
+        prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 27_117 },
+        cost: 0.0545,
+      },
+    });
+    expect(ev).toEqual({
+      type: "usage",
+      usage: {
+        promptTokens: 27_200,
+        completionTokens: 12,
+        totalTokens: 27_212,
+        cachedTokens: 0,
+        cacheWriteTokens: 27_117,
+        costUsd: 0.0545,
+      },
+    });
+    // A route that never reports it (OpenAI, every recorded fixture) keeps the
+    // usage shape it always had.
+    const [plain] = chunkToEvents({ usage: { prompt_tokens: 5, prompt_tokens_details: { cached_tokens: 3 } } });
+    expect("cacheWriteTokens" in (plain as { usage: object }).usage).toBe(false);
+  });
+
   it("assembles streamed tool-call arguments by index", () => {
     const chunks = [
       { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "write", arguments: '{"p' } }] } }] },

@@ -24,13 +24,13 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-12-03 (D-112 — X-53 cache TTL designed and measured; nothing built).** **Next free ids: D-113, X-64, H-34.**
+> **Resume block — 2026-12-03 (X-53 ✅ — prompt-cache TTL per model config, default 1h).** **Next free ids: D-114, X-64, H-34.**
 >
-> Joshua's rule: before each send, replay the chain's history as all-5m and as all-1h and use the cheaper. Live: OpenRouter
-> passes `ttl:"1h"` (2.00× write), returns `cache_write_tokens`, and upgrading 5m→1h on a warm cache re-writes the whole
-> prefix (downgrade is free). Offline replay over 21 threads: all-5m $162 · all-1h $95 · the rule $118. **Next:** Joshua
-> picks rule-as-designed vs default-1h-with-free-downgrade, then build (`cache-breakpoints.ts` + `mapUsage`). Scripts and
-> results in `harness/cache-ttl/`.
+> Measured first (D-112: live probes + offline replay in `harness/cache-ttl/`; always-1h beat every adaptive rule, even a
+> perfect-foresight one, because upgrading a warm 5m cache re-writes the prefix). Built through the ratchet as X-53a (D-113):
+> `cacheTtl: "5m"|"1h"` in the field registry (manager dialog), absent ⇒ 1h, one TTL for every call of a thread,
+> `cache_write_tokens` recorded. Bedrock/Vertex accept it. Free tiers green: **1517**. X-18 (copy reply markdown) re-raised
+> and pinned. **Next:** the post-v1 backlog.
 
 > **Resume block — 2026-11-28 (D-111 ✅ — no model config is a normal state).** **Next free ids: D-112, X-64, H-34.** *(Filed 2026-12-03, nothing built: X-63, a pull-out terminal; H-33, a sub-agent's reply lands on the branch in view — open design question.)*
 >
@@ -2942,6 +2942,41 @@ Same method as Phase 9 follow-ups (above), adapted:
 5. A fresh reviewer checks the re-recorded tree is green and the recordings still show the behaviour
    each test is for.
 
+## X-53 — prompt-cache TTL as a model-config option, default 1 hour (D-112; run as the ratchet, one slice)
+
+Joshua, 2026-12-03: *"Add it as a configuration option where not supplied defaults to 1 hour. Implement this with
+the ratchet."* The evidence is D-112 (live probes + offline replay in `harness/cache-ttl/`): always-1h beat every
+adaptive rule, including one with perfect foresight. So: **a fixed per-config setting, no adaptive logic.**
+
+**Baseline:** `npm run build && npm test` → 1505 green (2026-12-03). **Next free ids:** D-113, X-64, H-34.
+**Stop point:** the slice committed and pushed. No paid tier inside the slice.
+
+### X-53a — the setting, the wire, the usage field (Tier-0) ✅ *(2026-12-03, D-113 — R1 CLEAN; 1517 green; no re-record)*
+1. **The field.** `cacheTtl?: "5m" | "1h"` on a model config (`src/config/types.ts`). **Absent means `"1h"`.**
+   Registered in the field registry (`src/config/fields.ts`) with a plain-language explanation (what it trades:
+   1h writes cost 2× base input vs 1.25×, and survive pauses up to an hour; no effect on non-Claude models), in the
+   advanced group, so the X-62 manager dialog and every other registry-driven surface (e.g. `config set`, if the
+   registry drives it) get it without bespoke code. Invalid values are refused the way the registry refuses others.
+2. **The plumbing.** The effective config's TTL reaches the wire through the request the client is handed. It must
+   **not** enter `requestSignature` (`src/llm/cache.ts`) — it cannot change the model's output, and D-24's recorded
+   responses must stay valid — and must **not** leak onto the wire as an unknown top-level field when the client
+   spreads the request into the body. Every call that re-sends a thread's prefix (main turns, sub-agent turns under
+   their own config, compaction, any side call that shares the prefix) uses that thread's TTL: a 1h lookup does
+   **not** match a 5m entry (D-112, measured), so mixing them on one prefix forfeits the cache. A call with no
+   config to consult uses the default, 1h.
+3. **The wire** (`src/llm/cache-breakpoints.ts`). `"1h"` → every marker is `{"type":"ephemeral","ttl":"1h"}`.
+   `"5m"` → `{"type":"ephemeral"}`, **byte-identical to today**. One TTL per request (Anthropic requires 1h markers
+   before 5m ones; a single TTL satisfies it by construction). Non-Anthropic models: unchanged — no markers.
+4. **Usage.** Parse `prompt_tokens_details.cache_write_tokens` (`mapUsage`, `src/llm/stream.ts`) into `Usage` and
+   persist it with the entry beside `cachedTokens`. Spend still prefers OpenRouter's `cost`; the fallback pricer is
+   out of scope (note it if it is now wrong).
+5. **Tests (Tier-0):** both TTLs on the wire; absent → 1h; 5m byte-identical to the pre-change output; non-Anthropic
+   untouched; TTL absent from `requestSignature` and from the top level of the body; the registry entry (and the
+   manager's coverage guard, if any); `cache_write_tokens` parsed and persisted; a sub-agent / compaction path uses
+   its thread's TTL.
+6. **Docs:** SPEC/ARCHITECTURE wherever prompt caching (D-26) is described; nothing in README unless how Joshua
+   runs JLCode changed.
+
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
 - **H-33 — a sub-agent's reply lands on whatever branch is in view, not the branch that spawned it.**
@@ -3705,7 +3740,7 @@ that would let `browser_run_code_unsafe` be removed rather than merely prompted 
 **auto-safe is manual with extra steps: its allowlist has no editing surface (X-49)** ·
 **a composer note is swallowed when the pause is an `ask_user` question — reverses D-51 (X-47)** ·
 **`run_command` cannot say *why* it is running what it is running (X-48)** ·
-the 5-minute cache TTL is the wrong one for a thread that shells out (X-53 — designed + measured, D-112; build pending Joshua's pick) ·
+
 the unexplained full-prefix cache break in `cv_3281bc4bdbce`, residue of D-81 (X-52) ·
 how long a finished command took (X-54) ·
 the model chip still tail-cuts in the rail — X-29/D-71's surviving surface, **peek before fixing** (X-46) ·
@@ -3728,6 +3763,7 @@ browser-driven app testing · VS Code webview · response-caching product featur
 file viewer & upload/download chrome.
 
 **Shipped since:**
+~~the 5-minute cache TTL is the wrong one for a thread that shells out (X-53)~~ ✅ D-112/D-113 ·
 ~~the Remember button's path chip is dark-on-dark, and mermaid asked the OS for a theme (X-55)~~ ✅ D-85 ·
 ~~promoting a peek repaints as a hang — X-50's second half (X-50(2))~~ ✅ D-85a ·
 ~~switch model in a folder and keep its key — `config model` (X-40)~~ ✅ D-82/D-82a/D-82b ·

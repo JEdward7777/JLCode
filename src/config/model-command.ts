@@ -137,6 +137,9 @@ export function nonDefaultSettings(config: ModelConfig): string[] {
   if (config.autoRetitle === true) out.push("auto-retitle:on");
   if (config.compaction?.auto === false) out.push("compaction:manual");
   if (config.compaction?.model) out.push(`compactor:${config.compaction.model}`);
+  // The prompt-cache lifetime (X-53, D-112) defaults to 1h; an opt-out to 5m is a
+  // carried setting that changes the bill on every Claude turn, so it is named.
+  if (config.cacheTtl === "5m") out.push("cacheTtl:5m");
   const addendum = config.systemPromptAddendum?.trim();
   if (addendum) out.push(`system addendum:${addendum.length} chars`);
   return out;

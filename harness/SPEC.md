@@ -598,6 +598,19 @@ conversations. The **append-only transcript** keeps the prefix byte-stable so ca
 compaction/fork are the natural invalidation points. This is the **provider input-token
 cache** — distinct from the **local response cache** (§21, D-24) and the test cache (TESTING.md).
 
+**Cache lifetime (X-53, D-112).** Each model config carries `cacheTtl: "5m" | "1h"`, **absent
+meaning `"1h"`** — a fixed setting, no adaptive logic. A 1h marker
+(`{"type":"ephemeral","ttl":"1h"}`) is written at 2× base input against 1.25× for 5m, and
+survives a pause of up to an hour (a long command, a person away, a parent waiting on a
+sub-agent); reads are 0.1× either way. Replaying the journals, always-1h beat always-5m by 41%
+and beat every adaptive rule, perfect foresight included. `"5m"` sends the bare
+`{"type":"ephemeral"}` JLCode sent before. **Every call that re-sends a thread's prefix uses
+that thread's TTL** — turns, title and compaction asks, the watchdog, a sub-agent under its own
+config — because a 1h lookup does not match a 5m entry (measured), so mixing them on one prefix
+forfeits the cache. One TTL per request (Anthropic requires 1h markers before 5m ones). A no-op
+on models that take no markers. Cache writes are recorded per call
+(`prompt_tokens_details.cache_write_tokens` → `Usage.cacheWriteTokens`) beside cache reads.
+
 ## 23. Robustness: output truncation (max_tokens)
 
 When the provider stops with `finish_reason: "length"` (or a tool call's arguments don't fully

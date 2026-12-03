@@ -22,6 +22,11 @@ export interface Usage {
   completionTokens?: number;
   totalTokens?: number;
   cachedTokens?: number;
+  /** Prompt tokens **written** to the provider's cache on this call
+   *  (`prompt_tokens_details.cache_write_tokens`, X-53/D-112). Billed above base
+   *  input — 1.25x on a 5-minute TTL, 2x on 1 hour — so it is the number that
+   *  shows what a TTL choice actually cost. Absent when the provider omits it. */
+  cacheWriteTokens?: number;
   /** Authoritative spend for this call in USD, when the provider reports it
    *  (OpenRouter `usage.cost` with `usage:{include:true}`) — honors cache
    *  discounts natively (D-33). Absent for the fake driver → we fall back to
@@ -67,6 +72,11 @@ export interface ChatMessage {
   reasoning_details?: unknown;
 }
 
+/** Anthropic prompt-cache lifetime (X-53, D-112): `"5m"` is the provider's
+ *  default, written at 1.25x base input; `"1h"` is written at 2x and survives a
+ *  pause of up to an hour. Reads cost 0.1x either way. */
+export type CacheTtl = "5m" | "1h";
+
 export interface ChatRequest {
   model: string;
   messages: ChatMessage[];
@@ -84,6 +94,13 @@ export interface ChatRequest {
    *  `allow_fallbacks:false` makes the pin binding rather than advisory. A
    *  config's own `provider` block (D-86) is sent instead, verbatim. */
   provider?: ProviderRouting;
+  /** Prompt-cache TTL for this call's breakpoints (X-53, D-112) — the thread's
+   *  config setting, carried to the wire. **Not a wire field**: the client takes
+   *  it off before the body is serialized and hands it to
+   *  `applyCacheBreakpoints`, and it is deliberately absent from
+   *  `requestSignature` (D-24) — it cannot change what the model says, so a
+   *  recorded response stays valid under either TTL. Absent = the default, 1h. */
+  cacheTtl?: CacheTtl;
 }
 
 /** OpenRouter's `provider` request object — the subset JLCode names. Extra keys

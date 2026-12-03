@@ -12,8 +12,9 @@ import path from "node:path";
 import { newId } from "../util/id.js";
 import type { ApprovalPolicy, Mode, ModelConfig } from "../config/types.js";
 import { DEFAULT_TOOL_ROUNDS, DEFAULT_WATCHDOG_MINUTES, configuredRouting, toolRoundsOff, turnTimestampsEnabled } from "../config/operations.js";
-import type { ChatMessage, ChatRequest, LlmDriver, StreamEvent, AssistantResult, ToolCall, ToolDef, Usage, ProviderRouting } from "../llm/types.js";
+import type { CacheTtl, ChatMessage, ChatRequest, LlmDriver, StreamEvent, AssistantResult, ToolCall, ToolDef, Usage, ProviderRouting } from "../llm/types.js";
 import { accumulate } from "../llm/stream.js";
+import { effectiveCacheTtl } from "../llm/cache-breakpoints.js";
 import { isRateLimitError, isTransientError, retryDelayMs } from "../llm/errors.js";
 import type { WindowSource } from "../llm/models.js";
 import {
@@ -2204,7 +2205,12 @@ export class Session {
         `waiting for input can then be fed with write_file(process:)). This exchange is not added to the ` +
         `conversation.`,
     });
-    const req: ChatRequest = { model: this.config.model, messages, tools: [DECIDE_KILL_TOOL] };
+    const req: ChatRequest = {
+      model: this.config.model,
+      messages,
+      tools: [DECIDE_KILL_TOOL],
+      cacheTtl: this.cacheTtl(),
+    };
     // Same routing as a turn (D-86): it replays the same signed history, and a
     // configured endpoint or data policy must not lapse for a side question.
     const provider = this.routing();
@@ -2511,6 +2517,7 @@ export class Session {
     const req: ChatRequest = {
       model: this.config.model,
       messages: this.wire(),
+      cacheTtl: this.cacheTtl(),
     };
     if (this.tools) req.tools = this.tools.defs();
     const s = this.config.sampling;
@@ -2547,6 +2554,18 @@ export class Session {
   }
 
   /**
+   * The prompt-cache TTL for **every** request this session sends (X-53,
+   * D-112): turns, ephemeral asks, the watchdog. One helper for the same reason
+   * `routing()` is one helper — a 1h lookup does not match a 5m entry
+   * (measured), so a side call on a different TTL than the turn whose prefix it
+   * rides would re-write that prefix instead of reading it. Read live from the
+   * config, so a sub-agent under its own config uses its own thread's setting.
+   */
+  private cacheTtl(): CacheTtl {
+    return effectiveCacheTtl(this.config.cacheTtl);
+  }
+
+  /**
    * An **ephemeral ask** that rides the live prefix (D-29): the title question
    * (X-09/X-17) and the same-model compaction summary. Both append one
    * instruction to the exact live transcript and throw the answer away.
@@ -2579,6 +2598,11 @@ export class Session {
       model: opts.model,
       messages: [...opts.messages, { role: "user", content: opts.instruction }],
       max_tokens: opts.maxTokens,
+      // Set before the cross-model branch below, so a cross-model compactor
+      // gets it too. It has no live prefix to match there (caches are
+      // model-scoped), but the config's TTL is the one rule for every call
+      // under it — no per-call-site exceptions to keep straight (X-53).
+      cacheTtl: this.cacheTtl(),
     };
     // Caches are model-scoped, so a cross-model compactor has no prefix to ride
     // and must not inherit a pin — or configured routing (D-86) — meant for the

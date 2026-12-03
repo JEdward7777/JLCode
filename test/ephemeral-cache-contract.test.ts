@@ -24,6 +24,10 @@
  * Tier-1 (offline scripted driver — no live spend).
  */
 import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ConversationStore } from "../src/persist/conversation-store";
 import { Session } from "../src/session/session";
 import { ToolRegistry } from "../src/tools/registry";
 import { fileTools } from "../src/tools/file-tools";
@@ -112,6 +116,8 @@ function cacheKeyedFields(req: ChatRequest) {
     provider: req.provider,
     reasoning: req.reasoning,
     tool_choice: req.tool_choice,
+    // A 1h lookup misses a 5m entry (X-53, D-112), so the TTL is cache-keyed too.
+    cacheTtl: req.cacheTtl,
   };
 }
 
@@ -155,6 +161,7 @@ describe("ephemeral asks ride the live prefix (D-81)", () => {
       provider: { order: ["Anthropic"], allow_fallbacks: false },
       reasoning: { effort: "high" },
       tool_choice: undefined,
+      cacheTtl: "1h", // absent from the config = the default (X-53)
     });
   });
 
@@ -249,5 +256,64 @@ describe("ephemeral asks ride the live prefix (D-81)", () => {
     expect(ask.messages[ask.messages.length - 1]!.content).toContain("Name this conversation");
     expect(ask.messages[ask.messages.length - 2]!.role).toBe("tool");
     expect(session.conversation.title).toBe("A Good Name");
+  });
+
+  it("every call shares the thread's TTL — turn, title, both compactions (X-53, D-112)", async () => {
+    // On the non-default TTL, so a call that fell back to the default would show.
+    const { driver, requests } = sequenceDriver([
+      turn("first answer"),
+      turn("A Good Name"),
+      turn("## Goal\nShip it.\n"), // same-model compaction
+      turn("second answer"),
+      turn("## Goal\nShip it again.\n"), // cross-model compaction
+    ]);
+    const live: ModelConfig = { ...config, cacheTtl: "5m" };
+    const session = new Session({
+      config: live,
+      driver,
+      systemPrompt: SYS,
+      contextWindow: 200_000,
+      tools: new ToolRegistry(fileTools()),
+      sandbox: new Sandbox([process.cwd()]),
+      autoTitle: true,
+    });
+    await session.send("original request");
+    expect(await session.compact()).toBe(true);
+    await session.send("more");
+    // The cross-model compactor has no live prefix to match (caches are
+    // model-scoped), but stays on the config's one rule rather than an exception.
+    session.config.compaction = { auto: false, model: "cheap-model" };
+    expect(await session.compact()).toBe(true);
+
+    expect(requests.map((r) => r.model)).toEqual(["work-model", "work-model", "work-model", "work-model", "cheap-model"]);
+    expect(requests.map((r) => r.cacheTtl)).toEqual(["5m", "5m", "5m", "5m", "5m"]);
+  });
+
+  it("records cache writes on the assistant entry, and they survive the journal (X-53, D-112)", async () => {
+    const { driver } = sequenceDriver([
+      [
+        { type: "text", delta: "hi" },
+        { type: "finish", reason: "stop" },
+        { type: "usage", usage: { promptTokens: 900, completionTokens: 2, cachedTokens: 0, cacheWriteTokens: 880 } },
+      ],
+    ]);
+    const session = new Session({ config, driver, systemPrompt: SYS, contextWindow: 200_000 });
+    await session.send("hello");
+    const assistant = session.conversation.entries.find((e) => e.type === "assistant")!;
+    expect(assistant.type === "assistant" && assistant.usage).toMatchObject({ cachedTokens: 0, cacheWriteTokens: 880 });
+
+    // Through the real append-only store and back.
+    const dir = mkdtempSync(path.join(os.tmpdir(), "jlcode-ttl-"));
+    const store = new ConversationStore(dir, { fsync: false });
+    try {
+      await store.create({ id: "cv_ttl", workingDir: "/w" });
+      for (const e of session.conversation.entries) await store.entry("cv_ttl", e);
+      await store.flush();
+      const back = store.load("cv_ttl")!.entries.find((e) => e.type === "assistant")!;
+      expect(back.type === "assistant" && back.usage?.cacheWriteTokens).toBe(880);
+    } finally {
+      await store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

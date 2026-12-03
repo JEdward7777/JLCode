@@ -117,6 +117,22 @@ describe("the field registry", () => {
     );
   });
 
+  it("the prompt-cache TTL is an advanced enum, blank = 1h, and refuses anything else (X-53)", () => {
+    const f = MODEL_CONFIG_FIELDS.find((x) => x.key === "cacheTtl")!;
+    expect(f).toMatchObject({ type: "enum", advanced: true, defaultHint: "1h" });
+    expect([...f.options!].sort()).toEqual(["1h", "5m"]);
+    const { a1 } = base();
+    expect(readFields(a1)["cacheTtl"]).toBeNull(); // absent: the dialog shows "default (1h)"
+    const set = applyFields(a1, { cacheTtl: "5m" });
+    if ("errors" in set) throw new Error(JSON.stringify(set.errors));
+    expect(set.config.cacheTtl).toBe("5m");
+    const cleared = applyFields(set.config, { cacheTtl: "" });
+    if ("errors" in cleared) throw new Error("unexpected");
+    expect("cacheTtl" in cleared.config).toBe(false);
+    const bad = applyFields(a1, { cacheTtl: "2h" });
+    expect("errors" in bad && Object.keys(bad.errors)).toEqual(["cacheTtl"]);
+  });
+
   it("a compaction group without `auto` means auto off", () => {
     const r = applyFields({ name: "x" }, { "compaction.thresholdTokens": 1000 });
     if ("errors" in r) throw new Error("unexpected");

@@ -165,9 +165,10 @@ function makeSession(opts: {
   allowlist?: string[];
   watchdogMs?: number;
   reg?: TaskRegistry;
+  config?: ModelConfig;
 }): { session: Session; approvals: ApprovalRequest[]; events: SessionEvent[] } {
   const session = new Session({
-    config,
+    config: opts.config ?? config,
     driver: opts.driver,
     tools: new ToolRegistry([...fileTools(), runCommandTool()]),
     sandbox: new Sandbox([root]),
@@ -607,8 +608,10 @@ describe("the watchdog can background a command (D-106)", () => {
   it.skipIf(!posix)("backgrounds `read x; echo got $x`, then write_file(process:) feeds it to completion: exit 0, 'got …' in its log", async () => {
     let asks = 0;
     let watchdogTools: unknown;
+    const ttls = new Set<string | undefined>();
     const driver: LlmDriver = {
       async *streamChat(req): AsyncGenerator<StreamEvent> {
+        ttls.add(req.cacheTtl);
         const last = req.messages[req.messages.length - 1];
         const content = lastContent(req);
         if (last?.role === "user" && content.startsWith("[Background process")) {
@@ -627,7 +630,10 @@ describe("the watchdog can background a command (D-106)", () => {
       },
     };
     const reg = new TaskRegistry({ graceMs: 200 });
-    const { session } = makeSession({ driver, watchdogMs: 30, reg });
+    // On the 5-minute TTL, so the watchdog's side call is seen to follow the
+    // thread's setting rather than the default (X-53): it replays the same
+    // prefix, and a 1h lookup would miss the 5m entry the turns wrote.
+    const { session } = makeSession({ driver, watchdogMs: 30, reg, config: { ...config, cacheTtl: "5m" } });
     const noticed = noticeTurn(session);
     await session.send("go");
     expect(asks).toBe(1); // backgrounded: never watched again
@@ -648,6 +654,8 @@ describe("the watchdog can background a command (D-106)", () => {
     expect(def.function.name).toBe("decide_kill");
     expect(def.function.parameters.properties.action.enum).toEqual(["kill", "keep", "background"]);
     expect(def.function.parameters.required).toEqual(["action"]);
+    // Every call — turns, the watchdog, the notice turn — on the thread's TTL.
+    expect([...ttls]).toEqual(["5m"]);
   });
 
   it.skipIf(!posix)("a child that already exited while a daemon holds its pipe: backgrounding ends it, exit 0 (R5)", async () => {

@@ -18,7 +18,11 @@ Changes from here should update [`DECISIONS.md`](DECISIONS.md) deliberately.
   we own the exact request/response JSON so the opaque `reasoning_details` round-trips verbatim
   (D-14). Tool calling uses the OpenAI function-calling protocol. The client also supports
   **provider-side prompt caching (D-26)**: it places `cache_control` breakpoints (after the
-  stable system+tools block and at a rolling history point) and surfaces reported cache usage.
+  stable system+tools block and at a rolling history point) and surfaces reported cache usage
+  (reads *and* writes). Every marker on a request carries one TTL — the config's `cacheTtl`,
+  default **1h** (X-53, D-112) — which rides `ChatRequest.cacheTtl` from the session to the
+  client; the client strips it before serializing (it is not an OpenRouter field), and
+  `requestSignature` (D-24) never sees it, since it cannot change the model's output.
   The append-only transcript keeps the cached prefix byte-stable, so caches hit; compaction/fork
   are the natural invalidation points. *(This is the provider input-token cache — distinct from
   the local content-addressed response cache, D-24.)*
