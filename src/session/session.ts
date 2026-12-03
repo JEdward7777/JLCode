@@ -290,6 +290,11 @@ const DECIDE_KILL_TOOL: ToolDef = {
   },
 };
 
+/** `30 min`, `1.5 min`, or `250 ms` for the short intervals tests use (H-37). */
+function formatWatchdogInterval(ms: number): string {
+  return ms >= 60_000 ? `${Math.round((ms / 60_000) * 10) / 10} min` : `${ms} ms`;
+}
+
 /** The watchdog's three answers (D-106). */
 export type WatchdogAction = "kill" | "keep" | "background";
 
@@ -2149,11 +2154,23 @@ export class Session {
   // "kill" decision is reflected only via the eventual tool result, so the model
   // learns it killed the task rather than that it completed.
 
+  // Every step leaves a journal note (H-37): the ask is an out-of-band call
+  // whose only other trace is the `llm` record written *after* it returns, so
+  // a question that hangs or throws used to leave no sign the timer ever fired.
+  // Armed → asking → answered | failed | skipped, each timestamped by the
+  // journal, answers "why didn't it break out at 30 min?" from the log alone.
+
+  private watchdogNote(message: string): void {
+    this.emit({ type: "debug", record: { kind: "note", message: `[watchdog] ${message}`, entryId: this.activeAssistantId } });
+  }
+
   private armWatchdog(taskId: string): void {
     if (this.watchdogMs <= 0) return; // disabled (0 / negative)
     const timer = setTimeout(() => void this.watchdogCheck(taskId), this.watchdogMs);
     (timer as { unref?: () => void }).unref?.(); // don't hold the process open
     this.watchdogTimers.set(taskId, timer);
+    const due = new Date(Date.now() + this.watchdogMs).toISOString();
+    this.watchdogNote(`armed for ${taskId}: asks at ${due} (interval ${formatWatchdogInterval(this.watchdogMs)}).`);
   }
 
   private disarmWatchdog(taskId: string): void {
@@ -2165,15 +2182,29 @@ export class Session {
   private async watchdogCheck(taskId: string): Promise<void> {
     this.watchdogTimers.delete(taskId);
     const view = this.tasks.get(taskId);
-    if (!view || view.status !== "running" || view.background) return; // ended, or not ours to watch
+    if (!view || view.status !== "running" || view.background) {
+      // ended, or not ours to watch
+      this.watchdogNote(`fired for ${taskId} but it is ${view ? (view.background ? "in the background" : view.status) : "gone"}; nothing asked.`);
+      return;
+    }
+    const elapsedMin = Math.round(this.tasks.elapsedMs(taskId) / 60000);
+    this.watchdogNote(`fired for ${taskId} after ~${elapsedMin} min; asking the model (decide_kill)… — no answer note after this means the call is still pending.`);
+    const askedAt = Date.now();
     let action: WatchdogAction = "keep";
     try {
       action = await this.askWatchdog(taskId, view.command);
-    } catch {
+      this.watchdogNote(`model answered "${action}" for ${taskId} after ${Date.now() - askedAt} ms.`);
+    } catch (err) {
       action = "keep"; // on any error, keep it and re-ask later
+      const why = err instanceof Error ? err.message : String(err);
+      this.watchdogNote(`question about ${taskId} failed after ${Date.now() - askedAt} ms: ${why.slice(0, 300)} — keeping it.`);
     }
     const now = this.tasks.get(taskId);
-    if (now?.status !== "running" || now.background) return; // ended (or moved) meanwhile
+    if (now?.status !== "running" || now.background) {
+      // ended (or moved) meanwhile
+      this.watchdogNote(`${taskId} ${now ? (now.background ? "moved to the background" : now.status) : "is gone"} while the model was deciding; "${action}" not applied.`);
+      return;
+    }
     if (action === "kill") this.tasks.kill(taskId, "watchdog");
     // D-106: the pending call returns now with the process id; the process and
     // its files are untouched, and it is never watched again.
@@ -2240,10 +2271,14 @@ export class Session {
       },
     });
     const call = result.toolCalls.find((t) => t.function.name === "decide_kill");
-    if (!call) return "keep"; // no decision → keep it running
+    if (!call) {
+      this.watchdogNote(`the model's reply had no decide_kill call (finish: ${result.finishReason ?? "?"}); treating as "keep".`);
+      return "keep"; // no decision → keep it running
+    }
     try {
       return parseWatchdogDecision(JSON.parse(call.function.arguments || "{}"));
     } catch {
+      this.watchdogNote(`decide_kill arguments did not parse (${(call.function.arguments ?? "").slice(0, 120)}); treating as "keep".`);
       return "keep";
     }
   }

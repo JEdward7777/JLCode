@@ -24,7 +24,7 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-12-03 (X-18 ✅ + X-66 ✅ — copy a reply's markdown; live threads survive a restart; ratchet).** **Next free ids: D-115, X-67, H-37.**
+> **Resume block — 2026-12-03 (X-18 ✅ + X-66 ✅ — copy a reply's markdown; live threads survive a restart; ratchet).** **Next free ids: D-115, X-67, H-38.** *(H-37 filed after this block: watchdog journal trail ✅, ask timeout OPEN.)*
 >
 > X-18a (R1 CLEAN): a 📋 beside the 🔊 copies the reply's raw markdown. X-66a (D-114; R1 FIX → R2 CLEAN): root threads carry an
 > open/closed mark in `index.jsonl` (`{kind:"live"}`, newest wins, absent = closed), written when it changes; `serve` reopens this
@@ -3034,6 +3034,21 @@ Spec: the X-66 row in DECISIONS (Joshua's answers b, c, d and *sub-agents follow
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
+- **H-37 — the command watchdog can stay silent past its interval.** Found 2026-12-03 (Joshua: a thread on an
+  `openai/flex`-only config ran a 60-min command past the 30-min mark with no watchdog ask in its journal; served by a
+  Nov-17 npx build). **Visibility ✅ (2026-12-03); root cause and fix OPEN.** The ask (`askWatchdog`) is an out-of-band
+  `streamChat` with **no timeout**, and its only trace was the `llm` record written *after* it returns. So a question
+  that hangs (stalled stream, a queued Flex endpoint) looks exactly like a timer that never fired, and a thrown question
+  was swallowed as "keep" and quietly re-armed for another full interval. Unconfirmed which one this was: no journal
+  entry, spend unmoved, one HTTPS connection to OpenRouter open. **Done:** every step now writes a `[watchdog]` journal
+  `note`: *armed* (due time + interval), *fired/asking*, *answered "<action>"* (ms), *failed* (error, kept), *no
+  decide_kill call*, *unparseable arguments*, *skipped* (task already ended/backgrounded), *not applied* (ended while
+  deciding). An "asking" note with nothing after it is the signature of a pending call. **Still to do:** bound the ask
+  (an `AbortSignal` timeout, treated like any failure: keep + re-arm, journalled) and decide whether a stuck ask should
+  also surface in the UI. **Testing:** free tier: `test/watchdog-journal.test.ts` pins the trail for kill, a throw,
+  a reply with no decision, and a hung stream (fake driver, 40 ms interval). Add the timeout's case there when it
+  lands. Live check (paid, so ask Joshua first): on a Flex config `config set <n> --command-watchdog 1`, run a
+  ~5-min `sleep`, and read `/conversation/<id>/journal` for armed → asking → answered within a minute or two.
 - **H-36 — small X-66a leftovers.** Found 2026-12-03 by the X-66a R2 review. **OPEN.** (a) Under a stalled index (D-46)
   `flushDurable` swallows the rejection, so a root created and x'd in this process can still have its index row queued;
   reopening it reads the index from disk, `ownFolder` says "not ours", and no open mark is written, so after the retry lands
