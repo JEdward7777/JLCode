@@ -19,6 +19,7 @@ Columns / totals keys:
   pa       + upgrade penalty when the 5m entry is warm  la (lapse$)  upgrade only once the 5m entry lapsed
   nw (now$) history *including* the gap before this send, with the upgrade penalty
   iv       1h for a chain's first K calls, then nw      (iv only in the TOTAL line)
+  rk (rt1h$) 1h for the root agent, 5m for every sub-agent; *_root/*_kid split 5m and 1h by who called
 Switch rule, measured live (ttl_probe.py): a 1h lookup does NOT match a 5m entry (upgrade while warm
 re-writes the whole prefix at 2x); a 5m lookup DOES match a 1h entry (downgrade is free).
 Input side only — completion tokens are identical under every policy and left out.
@@ -29,6 +30,7 @@ from datetime import datetime
 CONV = os.path.expanduser('~/.local/share/jlcode/conversations')
 PRICES = json.load(open(os.path.expanduser('~/.local/share/jlcode/models.json')))['prices']
 CFG = {c['name']: c['model'] for c in json.load(open(os.path.expanduser('~/.config/jlcode/config.json')))['modelConfigs']}
+AS_CLAUDE = os.environ.get('AS_CLAUDE')  # e.g. anthropic/claude-opus-5: replay every call as if on that model
 CACHING = {'Anthropic', 'Amazon Bedrock', 'Claude Platform on AWS', 'Google', 'Google Vertex'}
 T5, T60 = 300.0, 3600.0
 TRACE = None
@@ -66,7 +68,7 @@ def analyse(f, out):
     for e in order:
         if e.get('type') != 'assistant': continue
         u = e.get('usage') or {}
-        if not u.get('promptTokens') or e.get('provider') not in CACHING: continue
+        if not u.get('promptTokens') or (e.get('provider') not in CACHING and not AS_CLAUDE): continue
         # walk up: request start, previous call, reset markers, model
         par = byid.get(e.get('parent'))
         start = ts(par['ts']) if par and par.get('ts') else ts(e['ts'])
@@ -81,7 +83,7 @@ def analyse(f, out):
                 prev = cur
             if prev is not None and model is not None: break
             cur = byid.get(cur.get('parent'))
-        model = model or default_model
+        model = AS_CLAUDE or model or default_model
         calls.append(dict(e=e, start=start, prev=prev, reset=reset, model=model,
                           agent=e.get('agent') or 'root'))
     if not calls: return
@@ -129,13 +131,14 @@ def analyse(f, out):
         if c['agent'] in lastpick and lastpick[c['agent']] != nw: switches += 1
         lastpick[c['agent']] = nw
         rec = {}
-        for name, ttl in (('5m', T5), ('1h', T60), ('ad', naive), ('pa', pa), ('la', la), ('nw', nw), ('iv', iv)):
+        for name, ttl in (('5m', T5), ('1h', T60), ('ad', naive), ('pa', pa), ('la', la), ('nw', nw), ('iv', iv), ('rk', T60 if c['agent'] == 'root' else T5)):
             if ps:
                 pstart, pttl = ps[name]
                 hit = (c['start'] - pstart) <= pttl and (ttl == T5 or pttl == T60)
             else:
                 hit = False
             totals[name] += cost(P, S, hit, ttl, pr)
+            if name in ('5m', '1h'): totals[name + ('_root' if c['agent'] == 'root' else '_kid')] += cost(P, S, hit, ttl, pr)
             rec[name] = (c['start'], ttl)
             if name == '5m': hit5 = hit
             if name == '1h': c1 = cost(P, S, hit, ttl, pr)
@@ -152,6 +155,7 @@ def analyse(f, out):
             else: mism['agree'] += 1
         totals['actual'] += e['usage'].get('costUsd') or 0
         totals['calls'] += 1
+        totals['kid_calls' if c['agent'] != 'root' else 'root_calls'] += 1
     out.append((os.path.basename(f), header.get('configName'), totals, mism, switches,
                 sum(1 for g in gaps if 300 < g <= 3600), sum(1 for g in gaps if g > 3600)))
 
@@ -160,9 +164,9 @@ for f in sorted(glob.glob(os.path.join(CONV, '*.jsonl'))):
     analyse(f, rows)
 rows.sort(key=lambda r: -r[2]['5m'])
 G = collections.Counter(); M = collections.Counter()
-print(f"{'conv':22} {'calls':>5} {'actual$':>8} {'5m$':>8} {'1h$':>8} {'naive$':>8} {'penaw$':>8} {'lapse$':>8} {'now$':>8} {'sw':>3} {'g5-60':>5} {'g>60':>4}  agree/pHit-oMiss/pMiss-oHit")
+print(f"{'conv':22} {'calls':>5} {'actual$':>8} {'5m$':>8} {'1h$':>8} {'naive$':>8} {'penaw$':>8} {'lapse$':>8} {'now$':>8} {'rt1h$':>8} {'kids':>4} {'sw':>3} {'g5-60':>5} {'g>60':>4}  agree/pHit-oMiss/pMiss-oHit")
 for name, cfg, t, m, sw, g560, g60 in rows:
-    if m['pred_hit_obs_miss'] > m['agree']: print('  (skip: caching never worked here, pre-D-58)', name); continue
+    if not AS_CLAUDE and m['pred_hit_obs_miss'] > m['agree']: print('  (skip: caching never worked here, pre-D-58)', name); continue
     G.update(t); M.update(m)
-    print(f"{name[:22]:22} {t['calls']:>5} {t['actual']:8.2f} {t['5m']:8.2f} {t['1h']:8.2f} {t['ad']:8.2f} {t['pa']:8.2f} {t['la']:8.2f} {t['nw']:8.2f} {sw:>3} {g560:>5} {g60:>4}  {m['agree']}/{m['pred_hit_obs_miss']}/{m['pred_miss_obs_hit']}")
+    print(f"{name[:22]:22} {t['calls']:>5} {t['actual']:8.2f} {t['5m']:8.2f} {t['1h']:8.2f} {t['ad']:8.2f} {t['pa']:8.2f} {t['la']:8.2f} {t['nw']:8.2f} {t['rk']:8.2f} {int(t['kid_calls']):>4} {sw:>3} {g560:>5} {g60:>4}  {m['agree']}/{m['pred_hit_obs_miss']}/{m['pred_miss_obs_hit']}")
 print('TOTAL', {k: round(v, 2) for k, v in G.items()}, dict(M))
