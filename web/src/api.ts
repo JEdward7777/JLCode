@@ -487,6 +487,12 @@ export interface LoadedConversation {
   id: string;
   activeLeaf: string | null;
   entries: EntryView[];
+  /** The thread's own name — a sub-agent's is its agent name (D-88). */
+  title?: string;
+  /** Its root's history row, and whether that root is deleted (X-12b) — what a
+   *  pasted link builds a peek's header from (X-50(1), D-115). Absent on a
+   *  thread with no index row. */
+  row?: ConversationRow & { deleted: boolean };
 }
 
 /** History for a directory (D-09). Defaults to the server's workspace; `"all"`
@@ -500,13 +506,28 @@ export async function listConversations(dir?: "all"): Promise<ConversationRow[]>
 /** Load a persisted conversation for a read-only peek (X-12). Creates nothing —
  *  no session, no rail card; the session is materialized by the first message. */
 export async function loadConversation(id: string): Promise<LoadedConversation> {
-  const res = await fetch(`/conversation/${id}`);
+  // Encoded: a pasted link (X-50(1)) puts a stranger's string here.
+  const res = await fetch(`/conversation/${encodeURIComponent(id)}`);
   if (!res.ok) {
+    // An `ApiError`, so a linked peek can tell "no such conversation" (404, a
+    // miss) from a failure worth retrying (X-50(1)).
     const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error ?? `could not load conversation (${res.status})`);
+    throw new ApiError(err.error ?? `could not load conversation (${res.status})`, res.status, err);
   }
-  const data = (await res.json()) as { id: string; activeLeaf?: string | null; entries?: EntryView[] };
-  return { id: data.id, activeLeaf: data.activeLeaf ?? null, entries: data.entries ?? [] };
+  const data = (await res.json()) as {
+    id: string;
+    activeLeaf?: string | null;
+    entries?: EntryView[];
+    title?: string;
+    row?: ConversationRow & { deleted: boolean };
+  };
+  return {
+    id: data.id,
+    activeLeaf: data.activeLeaf ?? null,
+    entries: data.entries ?? [],
+    ...(data.title !== undefined ? { title: data.title } : {}),
+    ...(data.row ? { row: data.row } : {}),
+  };
 }
 
 /** Rename a thread from its history row (X-12b). Addressed by *conversation*, so

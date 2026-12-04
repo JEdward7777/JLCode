@@ -361,6 +361,26 @@ export class ConversationStore {
     return this.foldIndex().rows.find((row) => row.id === convId)?.workingDir;
   }
 
+  /** The index row of the root thread a conversation id belongs to — a
+   *  sub-agent's id answers with its root's — with its title and agents folded
+   *  in as `list()` does, and whether it is deleted (masked, X-12b). What a
+   *  pasted link needs to build a peek's header for a thread that is not in
+   *  the history list in view (X-50(1), D-115): another folder's, or deleted.
+   *  Undefined for an id with no row. */
+  indexRow(convId: string): (IndexRow & { deleted: boolean }) | undefined {
+    const rootId = splitConversationId(convId).file;
+    const { rows, titles, deleted, trees } = this.foldIndex();
+    const row = rows.find((r) => r.id === rootId);
+    if (!row) return undefined;
+    const title = titles.get(rootId);
+    return {
+      ...row,
+      ...(title !== undefined ? { title } : {}),
+      ...(trees.has(rootId) ? { agents: true } : {}),
+      deleted: deleted.get(rootId) === true,
+    };
+  }
+
   /** Name a conversation (X-09). Append-only like everything else: the newest
    *  title record wins, so a rename is just another append and old logs (which
    *  have none) simply stay untitled. Written to the conversation log *and* the

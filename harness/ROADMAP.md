@@ -24,6 +24,16 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-03 (X-50(1) ✅ — the URL names the conversation; a link opens it; ratchet).** **Next free ids: D-116, X-67, H-41.**
+>
+> X-50(1)a (D-115; R1–R4 FIX → R5 CLEAN): `?c=<conversationId>` written from whatever the pane shows (a peek included); a
+> link focuses a live holder, else opens a read-only peek that goes live on send; a 404/deleted/malformed link or a dead
+> `?session=` falls back **with a red notice, never silently**. After an X-66 restart the tab finds its thread again by
+> conversation; a thread that did not come back says so through one waiting-notice slot that survives restarts and peeks.
+> `GET /conversation/:id` gains `title`/`row`. `peek` prints the page URL after `shot`/`click`. Filed: **H-38 (path traversal
+> on conversation ids — pre-existing, fix soon)**, H-39 (promotion caught by a restart), H-40 (leftovers). Free tiers green:
+> **1591**. **Next:** H-38, then the post-v1 backlog.
+
 > **Resume block — 2026-12-03 (X-18 ✅ + X-66 ✅ — copy a reply's markdown; live threads survive a restart; ratchet).** **Next free ids: D-115, X-67, H-38.** *(H-37 filed after this block: watchdog journal trail ✅, ask timeout OPEN.)*
 >
 > X-18a (R1 CLEAN): a 📋 beside the 🔊 copies the reply's raw markdown. X-66a (D-114; R1 FIX → R2 CLEAN): root threads carry an
@@ -3032,7 +3042,56 @@ Spec: the X-66 row in DECISIONS (Joshua's answers b, c, d and *sub-agents follow
 6. Docs: SPEC/ARCHITECTURE where the live roster and closing are described; README only if how Joshua
    drives JLCode changed (it likely deserves one line: live threads survive a restart).
 
+## X-50(1) — the URL names the conversation; a pasted link opens it (run as the ratchet, one slice)
+
+Joshua, 2026-12-03: *"go ahead with X-50(1) with the ratchet"*. Spec: the X-50 row in DECISIONS, including the
+2026-12-03 widening, and D-85a's rule (never hand the pane to a session whose descriptor has not landed).
+**Baseline:** `npm run build && npm test` → 1543 green (2026-12-03). **Next free ids:** D-115, X-67, H-37.
+**Stop point:** the slice committed and pushed. No paid tier: Tier-0 + a peek.
+
+### X-50(1)a — every view writes a conversation link; a link opens its conversation, live or not (UI, Tier-0 + peek) ✅ *(2026-12-03, D-115 — R1–R4 FIX (four variants of "a restart lands on another thread silently") → R5 CLEAN; 1587 green)*
+1. **The URL carries the conversation, not the session.** Whatever the main pane shows writes it: focusing a live
+   session writes that session's conversation id; opening a history peek (a sub-agent's included, `root~agent`)
+   writes the peeked id. Today only `focus()` writes, and it writes the session id, so a peek leaves the previous
+   thread's link in the bar. A live session with no conversation yet (fresh, nothing sent) writes what it can
+   until it has one, then updates. The builder picks the parameter name (e.g. `?c=`) and records it.
+2. **Load resolves the link.** A live session already on that conversation → focus it. Otherwise → open a **peek**
+   of it, read-only until the first send makes it live (the existing `promotePeek` path, so D-85a's descriptor
+   rule holds). A sub-agent id peeks the agent, like clicking it in history. The thread need not be in this
+   folder's history list or loaded in the rail; it needs a row to peek, so build one from what the server returns
+   (`GET /conversation/:id`, or a small server addition if that is not enough — say which).
+3. **A miss says so.** A link to a conversation that cannot be loaded (deleted, never existed) shows a visible
+   notice and falls back; it never silently opens a different thread. Same for an old `?session=` link: honour it
+   when it still names a live session, otherwise say it is gone rather than land on `sessions[0]`.
+4. **X-66 pairing:** after a restart the reopened roots are new sessions on the same conversations, so a link
+   taken before the restart lands on the live thread. Check it.
+5. **Tests (Tier-0):** the resolution logic as a pure function (live match, peek, sub-agent, miss, legacy
+   `?session=` hit and miss); the URL written on focus, on peek, and when a fresh session gains a conversation.
+   **Peek** in a real browser: a history click updates the bar; pasting that URL into a fresh tab opens the peek;
+   sending from it goes live; a bogus id shows the notice. VISUAL-LOG entry.
+
 ## Hardening / known issues (discovered defects — separate from the phase plan)
+
+- **H-40 — X-50(1)a leftovers, all below "silent wrong thread".** Found 2026-12-03 by the X-50(1)a R5 review. **OPEN.**
+  (a) A waiting notice is dropped if its fallback session is closed while a peek covers it (`waitingNoticeStep`'s drop
+  rule); closing the peek then lands on another thread unannounced — the reader was looking at their own thread the whole
+  time, so judged low. (b) Two restarts that each reopen nothing leave the slot waiting on an empty pane until the next
+  thread is made. (c) A second restart overwrites the waiting notice with one naming the hidden fallback, and a restart that
+  *does* bring the thread back leaves "did not come back" stale. (d) The comment in the roster handler's `behind-peek`
+  branch says HISTORY's notice is avoided, yet `createSession().catch(flushWaitingNotice)` sends it there on that path.
+  (e) A sub-agent link was peeked Tier-0 and by a reviewer, never by the fake driver (it does not spawn agents).
+- **H-39 — a peek promotion caught by a server restart hangs on "sending".** Found 2026-12-03 by the X-50(1)a R2 review,
+  pre-existing. **OPEN.** `promotePeek` holds the peek until the new session's descriptor lands (D-85a). If the server
+  restarts between the POST's answer and the `session-added` frame, that session id is gone; X-66 reopens the conversation
+  under a new id, but nothing maps the pending promotion to it and `relinkOnRoster` deliberately leaves a pending promotion
+  alone. Fix: on a post-restart roster, a `promoting` id absent from it re-resolves by the peek's conversation. The window
+  is tiny (POST answer → bus frame); see `nextFocus`'s docstring in `web/src/session-state.ts`.
+- **H-38 — conversation ids reach a file path unchecked (path traversal).** Found 2026-12-03 by the X-50(1)a implementer,
+  confirmed live by R1, pre-existing. **OPEN — fix soon.** Hono decodes `%2F` in `:id`, and `ConversationStore.filePath`
+  does `path.join(dir, id + ".jsonl")`, so `GET /conversation/..%2F..%2Fx` loads any `*.jsonl` the process can read that
+  carries a header record (R1 read one from outside the data dir). Every `:id` route that reaches the store is exposed.
+  X-50(1)a's client refuses malformed pasted ids (`isConversationId`), which keeps links from triggering it but is not a
+  defence. Fix: validate the id shape in the store (reuse `isConversationId`'s rule) and 400 on the routes.
 
 - **H-37 — the command watchdog can stay silent past its interval.** Found 2026-12-03 (Joshua: a thread on an
   `openai/flex`-only config ran a 60-min command past the 30-min mark with no watchdog ask in its journal; served by a

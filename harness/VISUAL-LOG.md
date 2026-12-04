@@ -2112,3 +2112,32 @@ with `peek up --keep` — same config and data dir, a new process. The serve ban
   it predates this slice. Hunch, unverified: `Session` re-seeds spend from the assistant entries'
   usage only (`session.ts` ~753), so spend that never became an entry (the auto-title call) drops
   out on reload. Flagged for filing, not fixed.
+
+## X-50(1)a — the URL names the conversation; a pasted link opens it · 2026-12-03 · ✅ looked good
+
+Peeked on 7841/9441 (fake driver) by the implementer, and independently by five reviewers on their own
+ports over CDP. `peek` now prints the page's final URL after `shot`/`click`, since headless Chrome has no
+URL bar and the bar is now part of what is checked. Restarts held one tab open across a `kill -9` + `up --keep`
+(clear `serverPid`/`chromePid` in the state file first, or `up` kills Chrome too); a failed restore was
+simulated by appending a `{kind:"live", live:false}` record to `index.jsonl` while the server was down.
+
+- `x50-1a-history-click.png` — a real click on a HISTORY row: the peek is up and the bar went to the peeked
+  thread's own `?c=`. A legacy `?session=` load had already rewritten the bar to `?c=`.
+- `x50-1a-link-opens-peek.png` — that URL in a fresh load opens the read-only peek (HISTORY badge, title from the row).
+- `x50-1a-link-sent-live.png` — Send from the linked peek: the thread moved into LIVE, highlighted, URL unchanged.
+- `x50-1a-bogus.png`, `x50-1a-legacy-miss.png` — `?c=cv_doesnotexist` and `?session=sess_gone` land on the live
+  thread with a red notice ending "This is a different thread." Never silent.
+- `x50-1a-after-restart.png`, `x50-1a-after-restart-second.png` — after a restart both pre-restart links focus
+  their reopened sessions, including the one that is not `sessions[0]`.
+- `x50-1a-empty-roster-peek.png`, `x50-1a-empty-roster-bogus.png` — with every session x'd, a link opens its peek
+  over the auto-created session; a bogus link's notice lands on that session.
+- **The four restart variants the reviews found, each shown before → after the fix:**
+  `x50-1a-reconnect-before/after.png` (a tab on a non-first thread slid to the first; now stays),
+  `x50-1a-peek-restart-before/after.png` (same, behind a history peek; closing the peek now lands on the right thread),
+  `x50-1a-unrestored-behind-peek-before/after.png` and `x50-1a-unrestored-nopeek-before/after.png` (the thread did not
+  come back: silent before, the "did not come back after the restart; it is still in history" notice after),
+  `x50-1a-two-restarts.png` (the notice survives a second restart). `x50-1a-blank-restart.png` — a never-typed thread
+  falls back quietly, no false alarm.
+- **The lesson:** no test caught any of the four; each was a real tab held across a real restart. Mocks of the bus
+  cannot reproduce "every session id changed under an open tab".
+

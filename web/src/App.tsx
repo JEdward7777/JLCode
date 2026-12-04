@@ -133,6 +133,27 @@ import {
   type SessionSlice,
 } from "./session-state";
 import { readBoolPref, readNumberPref, writePref } from "./prefs";
+import {
+  isDeadLink,
+  linkFor,
+  loadMissNotice,
+  peekRowFor,
+  relinkOnRoster,
+  reopenMissNotice,
+  resolveLink,
+  waitingNoticeStep,
+  withLink,
+  type LinkResolution,
+  type RelinkResolution,
+  type WaitingNotice,
+} from "./conversation-link";
+
+/** Where a link that names no live session falls back to: the first live
+ *  session, and the thread it is on (what a waiting notice is addressed to). */
+function fallbackOf(sessions: SessionDescriptor[]): { id: string; conversationId: string | null } | null {
+  const first = sessions[0];
+  return first ? { id: first.id, conversationId: first.state.conversationId ?? null } : null;
+}
 
 // Whimsical working-status words (SPEC §11 note: percolating…).
 const WORKING = ["percolating…", "pondering…", "noodling…", "whirring…", "cogitating…", "ruminating…"];
@@ -275,15 +296,15 @@ export function App() {
   const speaker = useRef(createSpeaker());
   const autoReadMemory = useRef(newAutoReadMemory());
 
-  // `keepPeek` is for the one caller that focuses a session whose slice has not
-  // arrived yet (X-50): move the pointer now so the rail highlights the right
-  // row, but leave the peek pane up, because it is already showing this exact
-  // conversation and is the only thing that *can* render until the slice lands.
+  // `keepPeek` is for the callers that focus a session behind a peek that must
+  // stay up: one whose slice has not arrived yet (X-50) — move the pointer now
+  // so the rail highlights the right row, but leave the peek pane up, because it
+  // is already showing this exact conversation and is the only thing that *can*
+  // render until the slice lands — and a first session arriving under a pasted
+  // link's peek (X-50(1)). The URL is not written here: it follows whatever the
+  // pane shows, peek included (the effect below `focused`).
   const focus = useCallback((id: string, opts: { keepPeek?: boolean } = {}) => {
     setFocusedId(id);
-    const url = new URL(window.location.href);
-    url.searchParams.set("session", id);
-    window.history.replaceState({}, "", url);
     setJournal([]);
     setDrawerOpen(false);
     if (opts.keepPeek) return;
@@ -293,6 +314,84 @@ export function App() {
 
   const promotingRef = useRef<string | null>(null);
   promotingRef.current = promoting;
+  const peekRef = useRef<PeekState | null>(null);
+  peekRef.current = peek;
+  /** The focused slice's thread, as the last render saw it — a reconnect after
+   *  a restart looks for it again by conversation, its session id being gone
+   *  (X-50(1)). Set where `focused` is computed. */
+  const focusedViewRef = useRef<{ conversationId: string | null; blank: boolean }>({ conversationId: null, blank: false });
+  /** The one waiting-notice slot (X-50(1), review R4): a link or a restart
+   *  could not be honoured, and the pane the reader fell back to must say so —
+   *  but not while a peek covers it, and not before there is a pane at all
+   *  (the session being auto-created). Every miss writes here; one effect
+   *  (`waitingNoticeStep` has the rules) applies it once nothing covers the
+   *  pane, and a promotion clears it. Outside the slices, so neither a roster
+   *  frame nor a second restart can lose it. State, not a ref, so a write
+   *  alone re-runs the effect. */
+  const [waitingNotice, setWaitingNotice] = useState<WaitingNotice | null>(null);
+  const waitingRef = useRef<WaitingNotice | null>(null);
+  waitingRef.current = waitingNotice;
+  /** No session will arrive to carry the waiting notice (the auto-create
+   *  failed): say it under HISTORY instead, the one notice that needs no
+   *  session, rather than not at all. */
+  const flushWaitingNotice = useCallback(() => {
+    const w = waitingRef.current;
+    if (!w) return;
+    setWaitingNotice(null);
+    setHistoryNotice(w.notice);
+  }, []);
+  /** Open a pasted link's conversation as a peek (X-50(1)) — the same read-only
+   *  view a history click opens, so the first send promotes it through
+   *  `promotePeek` and D-85a's descriptor rule holds. The thread need not be in
+   *  the history list in view, so the row comes from the load itself; until it
+   *  lands the peek shows the bare id (and the URL keeps the link). A load that
+   *  fails, or a thread that was deleted, closes the peek and says so. */
+  const openLink = useCallback(
+    (id: string, restart = false) => {
+      setPeek({ row: { id, workingDir: "", createdAt: "" }, conv: null, leaf: null, input: "", error: null, unrecoverable: false, sending: false });
+      const miss = (notice: string) => {
+        if (peekRef.current?.row.id !== id) return; // the reader moved on; nothing to undo
+        setPeek(null);
+        setWaitingNotice({ notice, target: focusedViewRef.current.conversationId });
+      };
+      void loadConversation(id)
+        .then((conv) => {
+          const got = peekRowFor(id, conv);
+          if ("notice" in got) return miss(got.notice);
+          setPeek((p) => (p?.row.id === id ? { ...p, row: got.row, conv, leaf: conv.activeLeaf } : p));
+        })
+        .catch((err: unknown) => {
+          const message = (err as Error).message;
+          if (isDeadLink(err instanceof ApiError ? err.status : undefined)) {
+            return miss(restart ? reopenMissNotice(id, message) : loadMissNotice(id, message));
+          }
+          // Worth retrying (a 5xx, a dropped connection): keep the peek, and so
+          // the link in the bar, with the error in the pane — as `openPeek` does.
+          setPeek((p) => (p?.row.id === id ? { ...p, error: message } : p));
+        });
+    },
+    [],
+  );
+  /** Land somewhere for a link that names no live session: the fallback
+   *  (`fallback`, on conversation `target`), with the link's peek over it or
+   *  its notice waiting for it. With nothing live, make a session to land on —
+   *  the `added` frame focuses it — on a first load and after a restart that
+   *  reopened nothing alike. A restart's peek carries a notice too: closing it
+   *  without sending lands on a different thread, and must say so (R4). */
+  const takeLink = useCallback(
+    (
+      link: Exclude<LinkResolution, { t: "focus" }> | Exclude<RelinkResolution, { t: "focus" | "behind-peek" }>,
+      fallback: { id: string; conversationId: string | null } | null,
+      restart = false,
+    ) => {
+      if (fallback) focus(fallback.id);
+      else void createSession().catch(flushWaitingNotice); // an `added` frame will focus it
+      // After `focus`, which drops any peek: the link's peek goes over it.
+      if (link.t === "peek") openLink(link.conversationId, restart);
+      if ("notice" in link) setWaitingNotice({ notice: link.notice, target: fallback?.conversationId ?? null });
+    },
+    [focus, openLink, flushWaitingNotice],
+  );
   /** Every id whose **descriptor** has been seen — the two frames that carry one
    *  (`session-added` normally, `roster` after a reconnect) both report here.
    *
@@ -366,20 +465,61 @@ export function App() {
           dispatch({ t: "roster", sessions: f.sessions });
           setConnected(true);
           described(f.sessions.map((s) => s.id));
-          if (initializedRef.current) return;
-          initializedRef.current = true;
-          if (f.sessions.length === 0) {
-            void createSession().catch(() => {}); // an `added` frame will focus it
+          const live = f.sessions.map((s) => ({ id: s.id, conversationId: s.state.conversationId ?? null }));
+          if (initializedRef.current) {
+            // A reconnect — after a restart (X-66) every session id is new, so
+            // the focused one is gone. Find its thread again (`relinkOnRoster`
+            // has the rules) before `nextFocus` slides the pane to `ids[0]` in
+            // silence; this render sets a live focus first, so that fallback
+            // never fires.
+            const again = relinkOnRoster(
+              { id: focusedRef.current, ...focusedViewRef.current },
+              promotingRef.current,
+              peekRef.current !== null,
+              live,
+            );
+            if (!again) return;
+            if (again.t === "focus") {
+              // Behind a peek that is up, focus moves without dropping it.
+              focus(again.sessionId, { keepPeek: true });
+              return;
+            }
+            const fallback = fallbackOf(f.sessions);
+            if (again.t === "behind-peek") {
+              // Not `takeLink`, whose `focus` would drop the peek: the focus
+              // moves behind it, and the notice waits for the peek to close.
+              // With nothing live, a session is made to carry it — its `added`
+              // frame goes behind the peek. (Not HISTORY's notice: the roster
+              // change that brought us here refreshes history, which clears it.)
+              setWaitingNotice({ notice: again.notice, target: fallback?.conversationId ?? null });
+              if (fallback) focus(fallback.id, { keepPeek: true });
+              else void createSession().catch(flushWaitingNotice);
+              return;
+            }
+            takeLink(again, fallback, true);
             return;
           }
-          const wanted = new URL(window.location.href).searchParams.get("session");
-          const pick = (wanted && f.sessions.find((s) => s.id === wanted)?.id) || f.sessions[0]!.id;
-          focus(pick);
+          initializedRef.current = true;
+          // The URL names a conversation (X-50(1)): a live session on it, or a
+          // peek of it, or a notice saying it could not be had — never a silent
+          // fall back to `sessions[0]`, which is what made a dead link open a
+          // different thread and look like it worked.
+          const link = resolveLink(window.location.search, live);
+          if (link.t === "focus") {
+            focus(link.sessionId);
+            break;
+          }
+          takeLink(link, fallbackOf(f.sessions));
           break;
         }
         case "session-added":
           dispatch({ t: "added", session: f.session });
-          if (!focusedRef.current) focus(f.session.id);
+          if (!focusedRef.current) {
+            // A pasted link's peek may already be up over an empty bag; the
+            // first session goes behind it rather than replacing it (X-50(1)).
+            // A notice waiting for it lands by the waiting-notice effect.
+            focus(f.session.id, { keepPeek: peekRef.current !== null });
+          }
           described([f.session.id]);
           break;
         case "session-removed":
@@ -408,7 +548,7 @@ export function App() {
           break;
       }
     },
-    [focus, described, supersedeViewRead],
+    [focus, described, supersedeViewRead, takeLink, flushWaitingNotice],
   );
 
   // One connection for the whole instance (D-43).
@@ -492,6 +632,7 @@ export function App() {
     setPeek({ ...current, sending: true, error: null });
     try {
       const { sessionId } = await sendChat(null, text, { conversationId: current.row.id, leaf: current.leaf });
+      setWaitingNotice(null); // the reader is on the thread they wanted now (R4)
       // Hand the pane over only when there is something to hand it to (X-50).
       // Focusing outright named a session whose descriptor had not landed, so
       // the pane rendered it with default identity, and the fallback effect
@@ -512,6 +653,7 @@ export function App() {
       const missing = modelMissingOf(err);
       const missingSession = err instanceof ApiError ? err.body.sessionId : undefined;
       if (missing && typeof missingSession === "string") {
+        setWaitingNotice(null); // it did go live — on the thread they wanted
         const seed = { patch: { modelMissing: missing }, text };
         if (describedRef.current.has(missingSession)) {
           dispatch({ t: "patch", id: missingSession, patch: seed.patch });
@@ -541,6 +683,7 @@ export function App() {
     const rootId = current.row.id.split("~")[0]!;
     try {
       const sessionId = await apiOpenConversation(rootId);
+      setWaitingNotice(null); // the reader is on the thread they wanted now (R4)
       if (describedRef.current.has(sessionId)) focus(sessionId);
       else {
         setPromoting(sessionId);
@@ -1062,6 +1205,9 @@ export function App() {
   const newSession = useCallback(async () => {
     try {
       const id = await createSession();
+      // A thread made on purpose is the one the reader wanted: a waiting
+      // "this is a different thread" notice would be a false alarm on it.
+      setWaitingNotice(null);
       focus(id); // slice arrives via the `added` frame
     } catch {
       /* the bus will show the roster regardless */
@@ -1121,6 +1267,32 @@ export function App() {
 
   const sessionList = Object.values(slices);
   const focused = focusedId ? slices[focusedId] : undefined;
+
+  // The URL names what the pane shows (X-50(1)): a peek's conversation, else the
+  // focused session's — written on every change of either, so a history click
+  // leaves its own link in the bar and a fresh session's link firms up into a
+  // conversation link the moment its conversation id arrives.
+  const focusedConversationId = focused?.conversationId ?? null;
+  focusedViewRef.current = {
+    conversationId: focusedConversationId,
+    blank: Boolean(focused?.treeLoaded && focused.entries.length === 0 && !focused.live),
+  };
+  const peekId = peek?.row.id ?? null;
+  useEffect(() => {
+    const link = linkFor({ peekId, focusedId, focusedConversationId });
+    const href = link && withLink(window.location.href, link);
+    if (href) window.history.replaceState({}, "", href);
+  }, [peekId, focusedId, focusedConversationId]);
+
+  // The waiting notice lands on the pane once nothing covers it (R4) — now, or
+  // when the peek closes, or when the auto-created session arrives.
+  const focusedReady = Boolean(focused);
+  useEffect(() => {
+    const step = waitingNoticeStep(waitingNotice, { peekUp: peekId !== null, focusedId, focusedConversationId, focusedReady });
+    if (step.t === "wait" || step.t === "idle") return;
+    if (step.t === "apply") dispatch({ t: "patch", id: step.id, patch: { notice: step.notice, noticeKind: "error" } });
+    setWaitingNotice(null);
+  }, [waitingNotice, peekId, focusedId, focusedConversationId, focusedReady]);
   // LIVE and HISTORY are disjoint (X-12): a thread that is open above must not
   // also sit below as a stale copy of itself. Closing a session is what moves it
   // across, which is the whole "it's still recoverable" story told without words.

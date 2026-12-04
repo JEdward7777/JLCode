@@ -527,7 +527,14 @@ async function cmdShot(name, flags) {
   if (!name) throw new Error("usage: peek shot <name> [--session id] [--url u] [--crop topbar] [--wait ms] [--attach [--tab n]]");
   const { send, close } = await openPage(flags);
   await capture(send, name, flags);
+  await printUrl(send);
   await close();
+}
+
+/** Say where the page ended up. The URL bar is part of what a peek checks since
+ *  X-50(1) — the link names what the pane shows — and headless has no bar. */
+async function printUrl(send) {
+  console.log(`peek: url ${await evalJs(send, "location.href")}`);
 }
 
 /** Screenshot the page as it now stands and write it where it belongs. */
@@ -771,6 +778,7 @@ async function cmdClick(steps, flags) {
       }
       await capture(send, String(flags.shot), flags);
     }
+    await printUrl(send);
   } finally {
     await close();
   }

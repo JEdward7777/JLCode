@@ -1319,10 +1319,22 @@ export function createServer(deps: ServerDeps): {
   });
 
   // A persisted conversation, loaded from disk (distinct from a live /session).
+  // `title` and `row` (its root's index row) are for a pasted link (X-50(1),
+  // D-115): the browser opens a peek of a thread that may be in no history
+  // list it holds — another folder's, or deleted — and needs its header from
+  // somewhere. `row.deleted` lets it say "deleted" rather than show a thread
+  // the person removed; the files stay on disk (X-12b), so this still serves it.
   app.get("/conversation/:id", (c) => {
     const conv = deps.store.load(c.req.param("id"));
     if (!conv) return c.json({ error: "no such conversation" }, 404);
-    return c.json({ id: conv.id, activeLeaf: conv.activeLeaf, entries: conv.entries.map((e) => entryView(e, conv.id)) });
+    const row = deps.store.indexRow(conv.id);
+    return c.json({
+      id: conv.id,
+      ...(conv.title !== undefined ? { title: conv.title } : {}),
+      ...(row ? { row } : {}),
+      activeLeaf: conv.activeLeaf,
+      entries: conv.entries.map((e) => entryView(e, conv.id)),
+    });
   });
 
   // One shared file's bytes (X-43, D-83) — the deliberate opposite of the

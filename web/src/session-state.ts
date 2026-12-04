@@ -309,9 +309,12 @@ export function isAwaiting(status: string): boolean {
  * permanently, because the frame's own auto-focus only claims an *empty* focus.
  *
  * `pending` is a session we know exists because we just created it, so it is
- * held rather than replaced. Anything that fills the map resolves it — a
- * `session-added` normally, a `roster` after a reconnect — so there is no
- * timeout here to get wrong.
+ * held rather than replaced, with no timeout here to get wrong. Its
+ * `session-added` frame resolves it; so does a `roster` after a reconnect that
+ * kept the server — but **not one after a restart**: the session died with the
+ * old process, the reopened thread is a new id, and `relinkOnRoster` leaves a
+ * pending promotion alone, so the hold has nothing left to end it (a known
+ * gap, H-39).
  */
 export function nextFocus(
   focusedId: string | null,

@@ -150,6 +150,38 @@ describe("X-12 — history revival", () => {
     const roster = (await (await app2.request("/sessions")).json()) as { sessions: unknown[] };
     expect(roster.sessions.length).toBe(0); // reading history starts nothing
   });
+
+  // X-50(1), D-115: a pasted link peeks a thread that may be in no history list
+  // the browser holds, so the load itself carries the header it needs.
+  it("a load carries the title and its root's index row, for a linked peek", async () => {
+    const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), "jlcode-work-"));
+    try {
+      const first = await post(makeApp(otherDir), "/chat", { text: "hello" });
+      const convId = first.json.conversationId as string;
+      await store.title(convId, "Fix the parser", "manual");
+      await store.agent(convId, { agentId: "ag_a", parentAgentId: null, name: "agent-1", depth: 1, createdAt: "" });
+      await store.flush();
+
+      const app = makeApp(); // another folder: the thread is not in its history
+      const root = (await (await app.request(`/conversation/${convId}`)).json()) as any;
+      expect(root.title).toBe("Fix the parser");
+      expect(root.row).toMatchObject({ id: convId, title: "Fix the parser", agents: true, deleted: false });
+      expect(fs.realpathSync(root.row.workingDir)).toBe(fs.realpathSync(otherDir));
+
+      // A sub-agent answers with its own name and its root's row.
+      const agent = (await (await app.request(`/conversation/${convId}~ag_a`)).json()) as any;
+      expect(agent.title).toBe("agent-1");
+      expect(agent.row).toMatchObject({ id: convId, title: "Fix the parser", deleted: false });
+
+      // Deleted is masked, not gone (X-12b): still served, and flagged so a
+      // link can say "deleted" instead of quietly bringing it back.
+      expect((await app.request(`/conversation/${convId}`, { method: "DELETE" })).status).toBe(200);
+      const gone = (await (await app.request(`/conversation/${convId}`)).json()) as any;
+      expect(gone.row.deleted).toBe(true);
+    } finally {
+      fs.rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("X-12 — the history filter's working directory", () => {
