@@ -211,11 +211,26 @@ describe("reduceEvent folds live events", () => {
     s = reduceEvent(s, { type: "cap-reached", spendUsd: 2.1, capUsd: 2 } as WireEvent);
     expect(s.capReached).toBe(true);
     expect(s.working).toBe(false);
+    expect(s.capSpentUsd).toBe(2.1); // the figure the cap measured (X-64)
 
     s = reduceEvent(s, { type: "task-start", task: { id: "t1", command: "sleep 9", startedAt: 0, status: "running" } } as WireEvent);
     expect(s.tasks.map((t) => t.id)).toEqual(["t1"]);
     s = reduceEvent(s, { type: "task-end", task: { id: "t1", command: "sleep 9", startedAt: 0, status: "killed" } } as WireEvent);
     expect(s.tasks.length).toBe(0);
+  });
+
+  it("keeps what the agents under it spent, from a state frame and live from `subtree` (X-64)", () => {
+    let s = applyState(newSlice("s1"), {
+      spendUsd: 1,
+      treeSpendUsd: 4,
+      subtree: { agents: 2, running: 0, queued: 0, waiting: 0, spendUsd: 0.5, closed: [] },
+    });
+    expect(s.spendUsd).toBe(1);
+    expect(s.belowUsd).toBe(0.5);
+    expect(s.capSpentUsd).toBe(4);
+    s = reduceEvent(s, { type: "subtree", summary: { agents: 2, running: 1, queued: 0, waiting: 0, spendUsd: 0.75, closed: [] } } as unknown as WireEvent);
+    expect(s.belowUsd).toBe(0.75);
+    expect(s.spendUsd).toBe(1); // own is untouched
   });
 
   it("surfaces awaiting-approval / awaiting-input and clears the overlay", () => {

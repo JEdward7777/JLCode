@@ -24,6 +24,10 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-15 (X-64a ✅ — two prices in the top bar; ratchet).** **Next free ids: D-117, X-68, H-43.**
+>
+> X-64a (D-116; R1–R2 FIX → R3 CLEAN): the spend chip shows the thread's **own** spend and its **total** (own + every agent under it, closed/unloaded/orphaned included), one number when they print the same, hover text on each. The total rides the `subtree` event, re-announced up the ancestors on every spend. The cap's "/ $X" and the banner quote the figure the cap measures. Spend walks are cycle/duplicate-safe. Filed: H-41 (`loadOpenBelow` cycle guard), H-42 (`peek shot` output path), X-67 (Wake in the top bar). Free tiers green: **1603**. **Next: X-64b** — nested caps (a cap on any pane limits that agent's subtree; an agent stops at the first cap it hits; the banner names which cap; a sub-agent pane hints when an ancestor's cap applies — Joshua, 2026-12-15), ratchet, then H-38.
+
 > **Resume block — 2026-12-03 (X-50(1) ✅ — the URL names the conversation; a link opens it; ratchet).** **Next free ids: D-116, X-67, H-41.**
 >
 > X-50(1)a (D-115; R1–R4 FIX → R5 CLEAN): `?c=<conversationId>` written from whatever the pane shows (a peek included); a
@@ -3072,6 +3076,8 @@ Joshua, 2026-12-03: *"go ahead with X-50(1) with the ratchet"*. Spec: the X-50 r
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
+- **H-41 — `loadOpenBelow` has no cycle guard.** Found 2026-12-15 by the X-64a R3 review. **OPEN.** The spend walks now carry a `seen` set (D-116), but the revive walk that loads a tree's open agents does not: a corrupt or hand-edited tree file whose *open* records form a parent cycle, or repeat an id, would load sessions recursively. Closed records are safe. Fix: the same `seen` set, plus a test with an open cycle.
+- **H-42 — `peek shot` has no output path.** Found 2026-12-15 by the X-64a implementer. **OPEN, low.** It always writes into `harness/visual/`, so reviewers' throwaway shots land in the tree and must be moved by hand. Fix: an `--out <path>` flag.
 - **H-40 — X-50(1)a leftovers, all below "silent wrong thread".** Found 2026-12-03 by the X-50(1)a R5 review. **OPEN.**
   (a) A waiting notice is dropped if its fallback session is closed while a peek covers it (`waitingNoticeStep`'s drop
   rule); closing the peek then lands on another thread unannounced — the reader was looking at their own thread the whole

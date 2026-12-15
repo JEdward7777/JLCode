@@ -75,9 +75,16 @@ export interface SessionSlice {
   status: string;
   mode: Mode;
   approval: ApprovalPolicy;
+  /** This thread's own spend, every branch of it (D-33). */
   spendUsd: number;
+  /** What the agents under it spent, closed ones included (X-64): its own
+   *  plus this is its total. 0 with no agents below. */
+  belowUsd: number;
   capUsd: number | null;
   capReached: boolean;
+  /** The figure the cap was measured against when it last stopped this thread
+   *  (X-64) — the whole tree's, in an agent tree. What the cap banner quotes. */
+  capSpentUsd: number | null;
   tasks: TaskView[];
   queue: QueuedMessage[];
   /** The shared todo list (X-31), folded server-side from this branch's ops.
@@ -171,8 +178,10 @@ export function newSlice(id: string, model = ""): SessionSlice {
     mode: "code",
     approval: "manual",
     spendUsd: 0,
+    belowUsd: 0,
     capUsd: null,
     capReached: false,
+    capSpentUsd: null,
     tasks: [],
     queue: [],
     todos: [],
@@ -240,13 +249,18 @@ export function applyState(s: SessionSlice, state: SessionState): SessionSlice {
   if (state.agent) next.agent = state.agent;
   if (state.restedAs !== undefined) next.restedAs = state.restedAs;
   if (state.rest !== undefined) next.rest = state.rest;
-  if (state.subtree) next.closedAgents = state.subtree.closed ?? [];
+  if (state.subtree) {
+    next.closedAgents = state.subtree.closed ?? [];
+    next.belowUsd = state.subtree.spendUsd ?? 0;
+  }
   next.working = state.status === "running";
   next.pendingApproval = state.approvalRequest ?? null;
   next.pendingAsk = state.question ?? null;
   if (typeof state.spendUsd === "number") next.spendUsd = state.spendUsd;
   if (state.spendCapUsd !== undefined) next.capUsd = state.spendCapUsd;
   if (typeof state.capReached === "boolean") next.capReached = state.capReached;
+  // What the cap measures (X-64) — quoted by the banner after a reload.
+  if (typeof state.treeSpendUsd === "number") next.capSpentUsd = state.treeSpendUsd;
   if (state.tasks) next.tasks = state.tasks;
   if (state.queue) next.queue = state.queue;
   if (state.todos) next.todos = state.todos;
@@ -408,6 +422,7 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
       return {
         ...s,
         capReached: true,
+        capSpentUsd: e.spendUsd as number,
         working: false,
         notice: `Spend cap reached ($${(e.spendUsd as number).toFixed(4)} / $${(e.capUsd as number).toFixed(2)}). Raise it to continue.`,
         noticeKind: "cap",
@@ -530,7 +545,13 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
       return { ...s, rest: (e.rest as RestState | null) ?? null };
     case "subtree":
       // Its sub-agents moved (P9e/P9f) — of which the rail keeps the closed list.
-      return { ...s, closedAgents: (e.summary as SubtreeSummary).closed ?? [] };
+      // And what the agents under it spent (X-64): the second figure on the
+      // spend chip, re-announced whenever any of them spends.
+      return {
+        ...s,
+        closedAgents: (e.summary as SubtreeSummary).closed ?? [],
+        belowUsd: (e.summary as SubtreeSummary).spendUsd ?? 0,
+      };
     case "truncation":
       return { ...s, notice: e.message as string, noticeKind: "truncation" };
     case "retrying": {

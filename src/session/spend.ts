@@ -1,9 +1,11 @@
 /**
  * Spend accounting (D-33). The cost of one model call is the provider's
  * authoritative `cost` when reported (OpenRouter, cache-aware), else computed
- * from token counts × the config's fallback pricing. Whole-tree spend is the
- * sum over every model call charged to the conversation — all branches, plus
- * out-of-band calls like the watchdog (§25) — so it only ever grows.
+ * from token counts × the config's fallback pricing. A thread's own spend is
+ * the sum over every model call charged to its conversation — all branches,
+ * plus out-of-band calls like the watchdog (§25) — so it only ever grows; the
+ * agent tree's spend (what the cap measures) is the coordinator's
+ * `treeSpendUsd` (X-64).
  */
 import type { Usage } from "../llm/types.js";
 import type { ModelPricing } from "../config/types.js";

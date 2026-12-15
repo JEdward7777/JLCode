@@ -329,7 +329,9 @@ export interface SessionState {
   approval?: ApprovalPolicy; // the approval policy (D-08)
   approvalRequest?: ApprovalRequest; // the pending approval request, if any (D-16)
   question?: AskUserRequest; // the pending ask_user form, if any (D-18)
-  spendUsd?: number; // whole-tree spend so far (D-33)
+  spendUsd?: number; // this thread's own spend so far, every branch (D-33); agents under it are in subtree.spendUsd
+  totalSpendUsd?: number; // own + every agent under it, closed ones included (X-64)
+  treeSpendUsd?: number; // the whole tree's spend: what the cap measures today (D-33, X-64)
   spendCapUsd?: number | null; // the spend cap, if set (D-33)
   capReached?: boolean; // breach → the loop declined the next LLM call (D-33)
   tasks?: TaskView[]; // running background commands (D-34)
@@ -392,6 +394,7 @@ export interface SubtreeSummary {
   running: number;
   queued: number;
   waiting: number;
+  /** What the agents under it spent, closed ones included (X-64). */
   spendUsd: number;
   closed?: ClosedAgent[];
 }

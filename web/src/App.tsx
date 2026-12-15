@@ -10,6 +10,7 @@ import { copySource, copyText } from "./clipboard";
 import { pathToLeaf, childrenOf, leafOf } from "./tree";
 import { needsViewResync } from "./session-state";
 import { fitModelLabel } from "./model-label";
+import { capBannerText, spendFigures, usd } from "./spend";
 import { ModelManager } from "./ModelManager";
 import { OPENROUTER_KEYS_URL } from "./model-manager";
 import {
@@ -2307,7 +2308,7 @@ function ChatPane({
             threshold={slice.contextThreshold}
             source={slice.contextWindowSource}
           />
-          <SpendChip spendUsd={slice.spendUsd} capUsd={slice.capUsd} capReached={slice.capReached} onSetCap={(v) => onChangeCap(id, v)} />
+          <SpendChip slice={slice} onSetCap={(v) => onChangeCap(id, v)} />
           {/* Live while its subtree works too (H-22a): a root that yielded after
               spawning is idle, and this Stop is the one that reaches its tree. */}
           <StopControl
@@ -2440,7 +2441,7 @@ function ChatPane({
             windowSource={slice.contextWindowSource}
           />
         )}
-        {slice.capReached && <CapBanner spendUsd={slice.spendUsd} capUsd={slice.capUsd} onRaise={(v) => onChangeCap(id, v)} />}
+        {slice.capReached && <CapBanner slice={slice} onRaise={(v) => onChangeCap(id, v)} />}
         {/* The thread's model config was deleted (X-56 Q2): never a silent
             substitute — say so, with the picker already open right here. */}
         {slice.modelMissing &&
@@ -3201,19 +3202,18 @@ function ContextMeter({
   );
 }
 
-/** Live whole-tree spend in the corner (D-33); click to set / raise / clear the
- *  cap. Turns red on breach. */
+/** Live spend in the corner (D-33, X-64): this thread's own and, when agents
+ *  under it spent too, its total — each says what it covers on hover. Click to
+ *  set / raise / clear the cap. Turns red on breach. */
 function SpendChip({
-  spendUsd,
-  capUsd,
-  capReached,
+  slice,
   onSetCap,
 }: {
-  spendUsd: number;
-  capUsd: number | null;
-  capReached: boolean;
+  slice: Pick<SessionSlice, "spendUsd" | "belowUsd" | "agent" | "capUsd" | "capReached">;
   onSetCap: (v: number | null) => void;
 }) {
+  const { capUsd, capReached } = slice;
+  const f = spendFigures(slice);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const commit = () => {
@@ -3226,11 +3226,24 @@ function SpendChip({
     <div className="spend-wrap">
       <button
         className={`spend ${capReached ? "breach" : ""}`}
-        title="whole-tree spend — click to set a cap"
+        title="click to set a spend cap"
         onClick={() => setOpen((o) => !o)}
       >
-        ${spendUsd.toFixed(4)}
-        {capUsd !== null && <span className="cap"> / ${capUsd.toFixed(2)}</span>}
+        <span className="own" title={f.ownTitle}>
+          {usd(f.own)}
+        </span>
+        {f.split && (
+          <span className="total" title={f.totalTitle}>
+            {" · "}
+            {usd(f.total)} total
+          </span>
+        )}
+        {capUsd !== null && (
+          <span className="cap" title={f.capTitle}>
+            {" "}
+            / ${capUsd.toFixed(2)}
+          </span>
+        )}
       </button>
       {open && (
         <div className="spend-pop">
@@ -3561,13 +3574,20 @@ function StallCard({
   );
 }
 
-function CapBanner({ spendUsd, capUsd, onRaise }: { spendUsd: number; capUsd: number | null; onRaise: (v: number) => void }) {
+/** The cap stopped this thread: quotes the figure the cap was measured
+ *  against (X-64) — in an agent tree, the tree's, not this thread's own. */
+function CapBanner({
+  slice,
+  onRaise,
+}: {
+  slice: Pick<SessionSlice, "spendUsd" | "belowUsd" | "agent" | "capSpentUsd" | "capUsd">;
+  onRaise: (v: number) => void;
+}) {
+  const { capUsd } = slice;
   return (
     <div className="card cap-banner">
       <div className="fence-note">
-        ⚠ Spend cap reached — ${spendUsd.toFixed(4)}
-        {capUsd !== null ? ` / $${capUsd.toFixed(2)}` : ""}. The agent stopped before the next model call; nothing was
-        killed.
+        ⚠ {capBannerText(slice)} The agent stopped before the next model call; nothing was killed.
       </div>
       <div className="actions">
         {capUsd !== null && (

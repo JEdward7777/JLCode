@@ -772,6 +772,10 @@ body.row-resizing {
 .spend .cap {
   color: var(--muted);
 }
+/* The second figure (X-64): own plus every agent under it. */
+.spend .total {
+  color: var(--muted);
+}
 .spend.breach {
   color: var(--danger);
   border-color: var(--danger);

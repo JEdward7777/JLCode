@@ -252,8 +252,11 @@ function stateOf(session: Session): Record<string, unknown> {
     spendUsd: session.spendUsd,
     // Sub-agents (X-56, D-88): where this session sits in its tree, how the
     // agents below it stand — `waiting > 0` is the parent's "waiting for you"
-    // flag, since a child's approvals go to the human, never to its parent —
-    // and the whole tree's spend, which is what the spend cap measures (D-33).
+    // flag, since a child's approvals go to the human, never to its parent.
+    // `spendUsd` is this thread's own (every branch); `subtree.spendUsd` is what
+    // the agents under it spent, closed ones included, and `totalSpendUsd` the
+    // two summed (X-64). `treeSpendUsd` is the whole tree's, which is what the
+    // spend cap measures today (D-33) — the figure the cap banner quotes.
     agent: session.agentInfo ?? null,
     subtree: session.subtree ?? null,
     // How the last turn came to rest — a sub-agent's dot reads "finished"
@@ -262,6 +265,7 @@ function stateOf(session: Session): Record<string, unknown> {
     // How it stands at rest, read from the log (P9f): interrupted / owes-reply
     // / quiescent, null when not at rest. The rail's dot and Wake go by it.
     rest: session.restState,
+    totalSpendUsd: session.totalSpendUsd,
     treeSpendUsd: session.treeSpendUsd,
     spendCapUsd: session.spendCapUsd ?? null,
     capReached: session.capReached,

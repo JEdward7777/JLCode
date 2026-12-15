@@ -141,7 +141,8 @@ export interface AgentHost {
    *  concurrency cap (D-89)? False → it waits `queued`, and the host starts it
    *  (`startQueued`) when a slot frees, FIFO. */
   admit(session: Session): boolean;
-  /** Whole-tree spend (D-33): what the cap is measured against. */
+  /** Whole-tree spend (D-33), from the root down, closed agents included:
+   *  what the cap is measured against (until caps nest, X-64). */
   treeSpendUsd(session: Session): number;
   /** This session's descendants, for the parent's "waiting for you" flag. */
   subtree(session: Session): SubtreeSummary;
@@ -480,8 +481,10 @@ export class Session {
   /** Live capability mode + approval policy (D-07/D-08), switchable at runtime. */
   mode: Mode;
   approval: ApprovalPolicy;
-  /** Whole-tree spend so far, in USD (D-33) — sum over every model call charged
-   *  to this conversation; only grows (fork/rewind don't refund). */
+  /** This thread's **own** spend so far, in USD (D-33) — sum over every model
+   *  call charged to this conversation, every branch and fork of it; only grows
+   *  (fork/rewind don't refund). Agents under it are not in it: see
+   *  {@link totalSpendUsd} (X-64). */
   spendUsd = 0;
   /** Optional spend cap (D-33); at/over it, no further LLM call is made. */
   spendCapUsd: number | undefined;
@@ -753,7 +756,7 @@ export class Session {
       // 2) — `task-end` is emitted there and nowhere else.
       if (e.type === "task-end" && e.task.background) this.processEnded(e.task);
     });
-    // Whole-tree spend survives resume: recompute from the stored usage of every
+    // Own spend (every branch) survives resume: recompute from the stored usage of every
     // assistant entry across all branches (D-33), then grow it per new turn.
     this.spendUsd = this.conversation.entries.reduce(
       (sum, e) => (e.type === "assistant" ? sum + computeCost(e.usage, this.pricing) : sum),
@@ -1234,8 +1237,13 @@ export class Session {
   private capBlocked(): boolean {
     // In an agent tree the cap is the tree's (D-33 "whole-tree", D-35): every
     // member carries the root's cap and measures the whole tree against it.
-    const spent = this.agentHost ? this.agentHost.treeSpendUsd(this) : this.spendUsd;
-    return this.spendCapUsd !== undefined && spent >= this.spendCapUsd;
+    return this.spendCapUsd !== undefined && this.capSpendUsd >= this.spendCapUsd;
+  }
+
+  /** The figure the cap is measured against (D-33): the whole tree's spend in
+   *  an agent tree, else this thread's own. What the cap banner quotes (X-64). */
+  get capSpendUsd(): number {
+    return this.agentHost ? this.agentHost.treeSpendUsd(this) : this.spendUsd;
   }
 
   // ---- Sub-agents (X-56, D-88/D-89). The tree itself — names, depth, keys, the
@@ -1264,7 +1272,14 @@ export class Session {
 
   /** Whole-tree spend when in a tree, else this session's own (D-33). */
   get treeSpendUsd(): number {
-    return this.agentHost ? this.agentHost.treeSpendUsd(this) : this.spendUsd;
+    return this.capSpendUsd;
+  }
+
+  /** This thread's total (X-64): its own spend plus every agent under it,
+   *  recursively, closed ones included. On a root that is the whole tree; on a
+   *  sub-agent, its subtree only. Equal to {@link spendUsd} on a leaf. */
+  get totalSpendUsd(): number {
+    return this.spendUsd + (this.subtree?.spendUsd ?? 0);
   }
 
   /** Announce a change below this session (the coordinator's call). */
@@ -2213,8 +2228,8 @@ export class Session {
   }
 
   /** One out-of-band model call: given the conversation so far plus the task's
-   *  elapsed time and output, decide kill/keep/background (D-106). Counts toward whole-tree spend
-   *  (D-33) but never touches the conversation tree. */
+   *  elapsed time and output, decide kill/keep/background (D-106). Counts toward this thread's
+   *  own spend, and so the tree's (D-33), but never touches the conversation tree. */
   private async askWatchdog(taskId: string, command: string): Promise<WatchdogAction> {
     // The config invariant: idle, this asks about the branch in view; a gone
     // config throws, which the caller treats as "keep it, ask again later".
@@ -3209,7 +3224,9 @@ export class Session {
       // nothing; just pause so the user can raise the cap (which resumes us).
       if (this.capBlocked()) {
         this.capReached = true;
-        this.emit({ type: "cap-reached", spendUsd: this.spendUsd, capUsd: this.spendCapUsd! });
+        // Quote the figure the check measured (X-64), not this thread's own
+        // spend — in a tree that is the whole tree's, which is higher.
+        this.emit({ type: "cap-reached", spendUsd: this.capSpendUsd, capUsd: this.spendCapUsd! });
         this.status = "idle";
         return;
       }

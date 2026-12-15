@@ -2141,3 +2141,15 @@ simulated by appending a `{kind:"live", live:false}` record to `index.jsonl` whi
 - **The lesson:** no test caught any of the four; each was a real tab held across a real restart. Mocks of the bus
   cannot reproduce "every session id changed under an open tab".
 
+## X-64a — two prices in the top bar · 2026-12-15 · ✅ looked good
+
+Peeked on 7811/9411 (fake driver) by the implementer; the R1 reviewer peeked independently on 7812/9412 and closed an agent
+mid-peek to confirm the total did not drop. Native hover tooltips do not show in headless screenshots; `test/web-spend.test.ts`
+covers their text.
+
+- `x64a-root-two-prices.png` — a root that spawned two agents: `$0.0176 · $0.0241 total`, the total muted.
+- `x64a-subagent-one-price.png` — a leaf agent's pane collapses to one number, `$0.0032`.
+- `x64a-root-cap.png` — a $0.02 cap on the root: chip `$0.0176 · $0.0241 total / $0.02` in red; the banner says
+  "this thread and its agents have spent $0.0241 / $0.02". Before this slice it quoted $0.0176 — under the cap.
+- `x64a-sub-cap.png` — agent-1 stopped by the same cap: chip `$0.0032 / $0.02`, banner "the whole agent tree has spent
+  $0.0241 / $0.02". Honest until X-64b gives a sub-agent its own cap.

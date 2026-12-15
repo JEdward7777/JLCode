@@ -242,8 +242,9 @@ export class AgentCoordinator implements AgentHost {
   private recordedBelow(tree: Tree, agentId: string): number {
     const all = this.records(tree);
     let n = 0;
+    const seen = new Set<string>([agentId]);
     const walk = (id: string) => {
-      for (const r of all) if (r.parentAgentId === id) (n++, walk(r.agentId));
+      for (const r of all) if (r.parentAgentId === id && !seen.has(r.agentId)) (seen.add(r.agentId), n++, walk(r.agentId));
     };
     walk(agentId);
     return n;
@@ -675,30 +676,71 @@ export class AgentCoordinator implements AgentHost {
   treeSpendUsd(session: Session): number {
     const m = this.members.get(session.id);
     if (!m) return session.spendUsd;
-    const loaded = this.treeMembers(m.tree);
-    return loaded.reduce((sum, x) => sum + x.session.spendUsd, 0) + this.offlineSpend(m.tree, loaded);
+    const root = m.tree.root;
+    return root.session.spendUsd + this.belowSpendUsd(root);
   }
 
-  /** What the tree's unloaded agents spent (H-18a): every recorded agent not
-   *  in memory, closed or under a closed one. One never loaded in this process
+  /** What unloaded records the walk from the root cannot reach spent — one
+   *  whose parent's record is missing (a dropped line, say). The cap counted
+   *  every recorded agent before X-64, so it still does: never less. */
+  private orphanSpendUsd(root: Member): number {
+    // Each orphan id once, like the walk (a duplicated line is one agent).
+    const all = this.records(root.tree);
+    const reached = new Set<string>();
+    const walk = (id: string | null) => {
+      for (const r of all) if (r.parentAgentId === id && !reached.has(r.agentId)) (reached.add(r.agentId), walk(r.agentId));
+    };
+    walk(null);
+    const live = new Set(this.treeMembers(root.tree).map((x) => x.agentId));
+    let sum = 0;
+    for (const r of all) {
+      if (reached.has(r.agentId) || live.has(r.agentId)) continue;
+      reached.add(r.agentId);
+      sum += this.offlineSpend(root.tree, r);
+    }
+    return sum;
+  }
+
+  /** What everything below `m` spent (D-33, X-64): its loaded descendants'
+   *  own spend, plus every agent the tree records under it that is not loaded
+   *  — closed, or folded under a closed one (H-18a). `m`'s own plus this is its
+   *  **total**; on the root that is the whole tree. Not `m` itself. */
+  private belowSpendUsd(m: Member): number {
+    const loaded = this.descendants(m);
+    const live = new Set(loaded.map((x) => x.agentId));
+    let sum = loaded.reduce((acc, x) => acc + x.session.spendUsd, 0);
+    const all = this.records(m.tree);
+    // Each id once: a corrupt or hand-edited file can record one twice, or in
+    // a cycle, and this runs on every cap check. Seeded with `m` itself, so a
+    // stray copy of its record below it never folds its own log in as "below".
+    const seen = new Set<string>(m.agentId !== null ? [m.agentId] : []);
+    const walk = (id: string | null) => {
+      for (const r of all) {
+        if (r.parentAgentId !== id || seen.has(r.agentId)) continue;
+        seen.add(r.agentId);
+        if (!live.has(r.agentId)) sum += this.offlineSpend(m.tree, r);
+        walk(r.agentId);
+      }
+    };
+    walk(m.agentId);
+    // On the root, the orphans too — so its total is the figure the cap measures.
+    if (m.agentId === null) sum += this.orphanSpendUsd(m);
+    return sum;
+  }
+
+  /** What one unloaded agent spent (H-18a). One never loaded in this process
    *  — closed before a restart — is folded from its log once, the way a session
    *  folds its own on load (D-33): the provider's cost per call where it was
    *  reported, else token counts at the root's pricing. */
-  private offlineSpend(tree: Tree, loaded: Member[]): number {
-    const live = new Set(loaded.map((x) => x.agentId));
-    let sum = 0;
-    for (const r of this.records(tree)) {
-      if (live.has(r.agentId)) continue;
-      let spent = tree.offline.get(r.agentId);
-      if (spent === undefined) {
-        const conv = this.deps.loadConversation(agentConversationId(this.rootId(tree), r.agentId));
-        const pricing = this.rootConfig(tree).pricing;
-        spent = (conv?.entries ?? []).reduce((acc, e) => (e.type === "assistant" ? acc + computeCost(e.usage, pricing) : acc), 0);
-        tree.offline.set(r.agentId, spent);
-      }
-      sum += spent;
+  private offlineSpend(tree: Tree, r: AgentRecord): number {
+    let spent = tree.offline.get(r.agentId);
+    if (spent === undefined) {
+      const conv = this.deps.loadConversation(agentConversationId(this.rootId(tree), r.agentId));
+      const pricing = this.rootConfig(tree).pricing;
+      spent = (conv?.entries ?? []).reduce((acc, e) => (e.type === "assistant" ? acc + computeCost(e.usage, pricing) : acc), 0);
+      tree.offline.set(r.agentId, spent);
     }
-    return sum;
+    return spent;
   }
 
   subtree(session: Session): SubtreeSummary {
@@ -710,7 +752,8 @@ export class AgentCoordinator implements AgentHost {
       running: count((s) => s.status === "running"),
       queued: count((s) => s.status === "queued"),
       waiting: count(waitsForYou),
-      spendUsd: below.reduce((sum, d) => sum + d.session.spendUsd, 0),
+      // Closed and unloaded agents under it count too (X-64): spend only grows.
+      spendUsd: m ? this.belowSpendUsd(m) : 0,
       closed: m ? this.closedChildren(m) : [],
     };
   }
@@ -733,6 +776,11 @@ export class AgentCoordinator implements AgentHost {
       if (member.tree.waiting.length > 0) this.later(() => this.pump(member.tree));
       for (let a = member.parent; a; a = a.parent) this.dirty.add(a);
       this.scheduleFlush();
+    } else if (e.type === "spend") {
+      // Every ancestor's total moved (X-64): its subtree summary carries what
+      // the agents below it spent, so re-announce it, once per tick.
+      for (let a = member.parent; a; a = a.parent) this.dirty.add(a);
+      if (member.parent) this.scheduleFlush();
     } else if (e.type === "settled") {
       this.notifyParent(member, e.outcome);
     } else if (e.type === "inbox-dropped") {

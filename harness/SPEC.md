@@ -665,16 +665,23 @@ behind the per-case handling (truncation §23, approvals §6).
 
 ## 25. Cost accounting, spend display & cap (D-33)
 
-- The UI shows **current spend in a corner of the screen**, updating live.
-- Spend is the **whole-tree total** — *every* model call charged to this conversation: all
-  branches (fork/rewind don't erase what was spent), **plus compaction summaries, judge calls,
-  and (future) sub-thread spend that rolls up (§27)**. Not just the active branch.
+- The UI shows **current spend in a corner of the screen**, updating live — **two figures
+  (X-64, D-116)**: the displayed thread's **own** spend and its **total**.
+- **Own** spend is *every* model call charged to this thread's conversation: all branches
+  (fork/rewind don't erase what was spent), **plus compaction summaries, judge, title and
+  watchdog calls**. Not just the active branch.
+- The **total** is own plus every sub-agent under the thread, recursively, closed and unloaded
+  ones included (§27). On the root it is the whole agent tree; on a sub-agent, its subtree only.
+  When the two are equal the chip shows one number; hovering each says what it covers.
 - Computed from token usage × model pricing (OpenRouter metadata), honoring cached-token
   discounts (§22); recorded per call in the debug journal (§14).
 - A **settable spend limit**; on breach the agent **hard-stops and escalates** (awaiting-input,
   §13), offering to raise the cap — same backstop family as the circuit breaker (§24). *Proposed
   default: a per-conversation limit plus an optional global/per-config cap — veto if you want
   only one.*
+- The cap is measured against the **agent tree's** spend, and the chip's "/ $cap" and the
+  cap-reached banner quote that measured figure, never a lower own figure (X-64a). *X-64b makes
+  caps nest: a cap on any pane limits that agent and its subtree.*
 
 ## 26. Activity & interruption control (D-34)
 
@@ -731,7 +738,7 @@ scissors" power-user risk**, never a source of internal inconsistency. **Nothing
 
 - Each session holds its **own config** (the folder→config binding, D-06, is only the default for
   a *new* session; since D-82a an unswitched idle thread re-reads it each turn, and a thread's own
-  model-switch entry overrides it for good — D-87); its **own** whole-tree spend (D-33, with a folder/global view summing live
+  model-switch entry overrides it for good — D-87); its **own** spend across every branch (D-33, with a folder/global view summing live
   sessions); its own mode/approval, background tasks, and stop/kill controls (D-34).
 - **The live roster survives a restart or a crash (X-66, D-114).** A thread is live until it is
   **x'd**; that open/closed mark is persisted the moment it changes, never at shutdown. At boot

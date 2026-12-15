@@ -753,6 +753,129 @@ describe("round 2: the cap, a Stop's rest, fault listeners", () => {
   });
 });
 
+describe("two prices: own and total (X-64)", () => {
+  beforeEach(() => seed());
+
+  const priced = (t: Craft, agent: string, costUsd: number) =>
+    t.entry(agent, { type: "assistant", parent: null, text: "x", finishReason: "stop", usage: { promptTokens: 1, completionTokens: 1, costUsd } });
+
+  /** The crafted tree with prices: agent-4 (closed) spent $0.50, agent-6
+   *  (under agent-2) $0.25, agent-1 $0.125. */
+  async function pricedTree() {
+    const t = craftTree();
+    priced(t, "a4", 0.5);
+    priced(t, "a6", 0.25);
+    priced(t, "a1", 0.125);
+    t.write();
+    const server = makeServer();
+    const opened = await post(server.app, "/conversation/cv_boot/open");
+    return { ...server, root: server.manager.get(opened.json.sessionId)! };
+  }
+
+  it("a root's total counts every agent under it, closed ones too, and equals the tree's", async () => {
+    const { app, manager, root } = await pricedTree();
+    expect(named(manager, "agent-4")).toBeUndefined(); // closed: not loaded
+    const loaded = manager.list().filter((s) => s !== root);
+    const loadedSpend = loaded.reduce((sum, s) => sum + s.spendUsd, 0);
+    // The rail's subtree figure includes the closed agent now (ROADMAP "(o)").
+    expect(root.subtree!.spendUsd).toBeCloseTo(loadedSpend + 0.5, 10);
+    expect(root.totalSpendUsd).toBeCloseTo(root.spendUsd + loadedSpend + 0.5, 10);
+    expect(root.totalSpendUsd).toBeCloseTo(root.treeSpendUsd, 12);
+    const state = await post(app, `/session/${root.id}/cap`, { capUsd: null });
+    expect(state.json.spendUsd).toBeCloseTo(root.spendUsd, 12);
+    expect(state.json.totalSpendUsd).toBeCloseTo(root.totalSpendUsd, 12);
+  });
+
+  it("an orphan record — its parent's line lost — still counts toward the tree the cap measures", async () => {
+    const t = craftTree();
+    t.agent("a9", "agent-9", "a_gone", 2).closed("a9");
+    priced(t, "a9", 0.3);
+    t.write();
+    const { app, manager } = makeServer();
+    const opened = await post(app, "/conversation/cv_boot/open");
+    const root = manager.get(opened.json.sessionId)!;
+    const loaded = manager.list().reduce((sum, s) => sum + s.spendUsd, 0);
+    expect(root.treeSpendUsd).toBeCloseTo(loaded + 0.3, 10);
+    // The chip's total is the same figure: one number, both sides (X-64).
+    expect(root.totalSpendUsd).toBeCloseTo(root.treeSpendUsd, 12);
+    expect(root.subtree!.spendUsd).toBeCloseTo(loaded - root.spendUsd + 0.3, 10);
+  });
+
+  it("an agent id recorded twice, in a cycle, is counted once and never loops", async () => {
+    const t = craftTree();
+    // agent-7 at the root, closed; its line again under itself; and a
+    // two-record cycle of agent-8 / agent-9, none of it reachable twice.
+    t.agent("a7", "agent-7").closed("a7");
+    t.agent("a7", "agent-7", "a7", 2);
+    t.agent("a8", "agent-8", "a9", 2).agent("a9", "agent-9", "a8", 2).closed("a8").closed("a9");
+    priced(t, "a7", 0.3);
+    priced(t, "a8", 0.01);
+    priced(t, "a9", 0.02);
+    t.write();
+    const { app, manager } = makeServer();
+    const opened = await post(app, "/conversation/cv_boot/open");
+    const root = manager.get(opened.json.sessionId)!;
+    const loaded = manager.list().reduce((sum, s) => sum + s.spendUsd, 0);
+    // agent-4 (closed, crafted) spent nothing here; agent-7 once, agent-8/9 once each.
+    expect(root.treeSpendUsd).toBeCloseTo(loaded + 0.33, 10);
+    expect(root.totalSpendUsd).toBeCloseTo(root.treeSpendUsd, 12);
+    expect(Number.isFinite(root.subtree!.spendUsd)).toBe(true);
+    expect(root.subtree!.closed.find((c) => c.agentId === "a7")?.below).toBe(0);
+  });
+
+  it("a sub-agent's total is its own subtree, not the whole tree", async () => {
+    const { app, manager, root } = await pricedTree();
+    const a2 = named(manager, "agent-2")!;
+    const a6 = named(manager, "agent-6")!;
+    expect(a6.spendUsd).toBeCloseTo(0.25, 10);
+    expect(a2.subtree!.spendUsd).toBeCloseTo(a6.spendUsd, 12);
+    expect(a2.totalSpendUsd).toBeCloseTo(a2.spendUsd + a6.spendUsd, 12);
+    expect(a2.totalSpendUsd).toBeLessThan(root.totalSpendUsd - 0.5); // agent-4 is not under it
+    // A leaf's total is its own.
+    expect(a6.totalSpendUsd).toBe(a6.spendUsd);
+    const state = await post(app, `/session/${a2.id}/cap`, { capUsd: null });
+    expect(state.json.totalSpendUsd).toBeCloseTo(a2.totalSpendUsd, 12);
+    expect(state.json.subtree.spendUsd).toBeCloseTo(a6.spendUsd, 12);
+    // The cap still measures the whole tree today (X-64b nests it).
+    expect(state.json.treeSpendUsd).toBeCloseTo(root.totalSpendUsd, 12);
+  });
+
+  it("a descendant's spend re-announces every ancestor's subtree, so their totals move live", async () => {
+    const { manager, root } = await pricedTree();
+    const a2 = named(manager, "agent-2")!;
+    const a6 = named(manager, "agent-6")!;
+    const seen = new Map<Session, number[]>([
+      [a2, []],
+      [root, []],
+    ]);
+    for (const [s, out] of seen) s.onEvent((e) => e.type === "subtree" && out.push(e.summary.spendUsd));
+    const before = { a2: a2.subtree!.spendUsd, root: root.subtree!.spendUsd };
+    // A spend on its own — no status moves with it, so only the spend can
+    // be what announces it.
+    a6.spendUsd += 1;
+    (a6 as unknown as { emit(e: unknown): void }).emit({ type: "spend", totalUsd: a6.spendUsd, turnUsd: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(seen.get(a2)!.at(-1)).toBeCloseTo(before.a2 + 1, 10);
+    expect(seen.get(root)!.at(-1)).toBeCloseTo(before.root + 1, 10);
+  });
+
+  it("the cap-reached event quotes the figure the cap measured, not the thread's own", async () => {
+    const { app, manager, root } = await pricedTree();
+    const a3 = named(manager, "agent-3")!;
+    const quoted: number[] = [];
+    a3.onEvent((e) => e.type === "cap-reached" && quoted.push(e.spendUsd));
+    await post(app, `/session/${root.id}/cap`, { capUsd: 0.4 });
+    const n = requests.length;
+    await post(app, "/chat", { sessionId: a3.id, text: "hello" });
+    await until(manager, () => a3.capReached && a3.status === "idle");
+    expect(requests.length).toBe(n);
+    expect(a3.spendUsd).toBeLessThan(0.4); // its own is under the cap
+    expect(quoted).toHaveLength(1);
+    expect(quoted[0]).toBeCloseTo(root.treeSpendUsd, 12); // the tree's is what stopped it
+    expect(quoted[0]).toBeGreaterThanOrEqual(0.4);
+  });
+});
+
 describe("the store's closed flag", () => {
   it("folds newest-wins, and reopening clears it", async () => {
     const rootId = "cv_flags";
