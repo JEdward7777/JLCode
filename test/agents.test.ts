@@ -984,7 +984,10 @@ describe("tree-wide controls", () => {
 
     const state = await post(app, `/session/${root.id}/cap`, { capUsd: 100 });
     expect(state.json.subtree).toMatchObject({ agents: 1, waiting: 1 });
-    expect(child.spendCapUsd).toBe(100); // the cap is the tree's
+    // Caps nest (X-64b): the root's cap is the root's, never copied down — it
+    // binds the child through the root's total instead.
+    expect(child.spendCapUsd).toBeUndefined();
+    expect(state.json.spendCapUsd).toBe(100);
 
     const stopped = await post(app, `/session/${root.id}/stop`, { scope: "hard" });
     expect(stopped.status).toBe(200);
@@ -1311,10 +1314,28 @@ describe("a Stop on a turn a cap raise has queued (queued resume)", () => {
     return t;
   }
 
-  it("soft: stays parked; the next raise runs it as a normal turn", async () => {
+  it("soft, no cap holding it any more: the Stop ends it, as it ends a resumed turn (X-64b)", async () => {
     seed();
     const t = await queuedResume();
     t.s.stop("soft");
+    // Not re-parked: nothing would hold the park, and it would block delivery
+    // with no banner to clear it.
+    expect(t.s.capReached).toBe(false);
+    expect(t.s.status).toBe("idle");
+    expect(t.outcomes).toEqual(["stopped"]);
+    t.open();
+    await t.s.startQueued();
+    expect(t.calls).toHaveLength(0);
+  });
+
+  it("soft, a cap still holding it: stays parked; the next raise runs it as a normal turn", async () => {
+    seed();
+    const t = await queuedResume();
+    t.s.spendCapUsd = 0; // lowered again before a slot came
+    const named: unknown[] = [];
+    t.s.onEvent((e) => e.type === "cap-reached" && named.push(e.capUsd));
+    t.s.stop("soft");
+    expect(named).toEqual([0]); // the banner comes back, naming the cap (X-64b)
     expect(t.s.capReached).toBe(true); // parked again, nothing ended
     expect(t.outcomes).toEqual([]);
     expect(t.s.stopping).toBe(false);

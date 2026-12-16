@@ -468,6 +468,21 @@ describe("a persistence fault over a card", () => {
   });
 });
 
+describe("every model call honours the cap (X-64b)", () => {
+  it("a manual compaction is refused over a cap, with no request made", async () => {
+    const log: ChatRequest[] = [];
+    const s = session(log);
+    await s.send("hi");
+    const n = log.length;
+    const errors: string[] = [];
+    s.onEvent((e) => e.type === "error" && errors.push(e.message));
+    await s.setSpendCap(0);
+    expect(await s.compactNow()).toBe(false);
+    expect(log).toHaveLength(n);
+    expect(errors.some((m) => /spend cap/.test(m))).toBe(true);
+  });
+});
+
 describe("a spend-cap raise under a persistence fault", () => {
   const FAULT = { filePath: "x.jsonl", message: "ENOSPC", pending: 1 };
   /** A stub tree whose `admit` the test answers. */
@@ -494,6 +509,22 @@ describe("a spend-cap raise under a persistence fault", () => {
     expect(s.status).toBe("awaiting-persistence");
     return { s, t };
   }
+
+  it("a raise that frees the park under a fault announces no stale cap (X-64b)", async () => {
+    const log: ChatRequest[] = [];
+    const { s } = await parkedUnderFault(log);
+    const seen: unknown[] = [];
+    s.onEvent((e) => (e.type === "cap" || e.type === "cap-reached" || e.type === "cap-released") && seen.push(e));
+    await s.setSpendCap(100);
+    // No `cap-reached` quoting the old $0 cap: its buttons would lower the $100 just set.
+    expect(seen).toEqual([{ type: "cap", capUsd: 100 }, { type: "cap-released" }]);
+    expect(s.capHit).toBeNull();
+    expect(s.capReached).toBe(true); // still parked, for recovery to resume
+    expect(await s.retryPersistence(async () => {})).toBe(true);
+    await s.recovered;
+    expect(log).toHaveLength(1);
+    expect(s.capReached).toBe(false);
+  });
 
   it("records the cap but resumes nothing; recovery resumes the park it freed", async () => {
     const log: ChatRequest[] = [];
@@ -523,6 +554,37 @@ describe("a spend-cap raise under a persistence fault", () => {
     await s.startQueued();
     expect(log).toHaveLength(1);
     expect(s.status).toBe("idle");
+  });
+
+  it("a soft Stop of a resume a raise queued re-parks only if a cap still holds it (X-64b)", async () => {
+    const log: ChatRequest[] = [];
+    const s = session(log, { spendCapUsd: 0 });
+    const t = inTree(s);
+    await s.send("hi");
+    expect(s.capReached).toBe(true);
+    await s.setSpendCap(100); // no slot: the resume waits queued
+    expect(s.status).toBe("queued");
+    s.stop("soft");
+    // Nothing holds it: not left parked with no banner, blocking every message.
+    expect(s.capReached).toBe(false);
+    expect(s.status).toBe("idle");
+    t.open();
+    expect(s.wake().outcome).not.toBe("blocked");
+
+    // The same Stop while a cap does hold it keeps the park, as before.
+    const log2: ChatRequest[] = [];
+    const s2 = session(log2, { spendCapUsd: 0 });
+    inTree(s2);
+    await s2.send("hi");
+    await s2.setSpendCap(100);
+    expect(s2.status).toBe("queued");
+    s2.spendCapUsd = 0; // lowered again before the slot came
+    const named: unknown[] = [];
+    s2.onEvent((e) => e.type === "cap-reached" && named.push(e));
+    s2.stop("soft");
+    expect(s2.capReached).toBe(true);
+    // Announced again: the client last heard `cap` when the raise queued it.
+    expect(named).toEqual([expect.objectContaining({ type: "cap-reached", own: true, capUsd: 0 })]);
   });
 
   it("a park the cap still blocks at recovery stays parked for the next raise", async () => {

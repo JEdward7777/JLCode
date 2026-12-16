@@ -211,7 +211,8 @@ describe("reduceEvent folds live events", () => {
     s = reduceEvent(s, { type: "cap-reached", spendUsd: 2.1, capUsd: 2 } as WireEvent);
     expect(s.capReached).toBe(true);
     expect(s.working).toBe(false);
-    expect(s.capSpentUsd).toBe(2.1); // the figure the cap measured (X-64)
+    // The figure the cap measured (X-64); no holder named → its own (X-64b).
+    expect(s.capHit).toMatchObject({ spendUsd: 2.1, capUsd: 2, own: true, holderSessionId: "s1" });
 
     s = reduceEvent(s, { type: "task-start", task: { id: "t1", command: "sleep 9", startedAt: 0, status: "running" } } as WireEvent);
     expect(s.tasks.map((t) => t.id)).toEqual(["t1"]);
@@ -227,10 +228,39 @@ describe("reduceEvent folds live events", () => {
     });
     expect(s.spendUsd).toBe(1);
     expect(s.belowUsd).toBe(0.5);
-    expect(s.capSpentUsd).toBe(4);
     s = reduceEvent(s, { type: "subtree", summary: { agents: 2, running: 1, queued: 0, waiting: 0, spendUsd: 0.75, closed: [] } } as unknown as WireEvent);
     expect(s.belowUsd).toBe(0.75);
     expect(s.spendUsd).toBe(1); // own is untouched
+  });
+
+  it("names the binding cap from a cap-reached event and from a reloaded state frame (X-64b)", () => {
+    const agent = { name: "agent-2", depth: 1, parentSessionId: "r", rootSessionId: "r" };
+    const hit = { holder: "root", holderSessionId: "r", own: false, spendUsd: 1.5, capUsd: 1 };
+    let s = reduceEvent(newSlice("s2"), { type: "cap-reached", ...hit } as unknown as WireEvent);
+    expect(s.capHit).toEqual(hit);
+    expect(s.notice).toMatch(/Spend cap on root reached/);
+    // Released by a raise above it: no `cap` event of its own came.
+    s = reduceEvent(s, { type: "cap-released" } as WireEvent);
+    expect(s.capReached).toBe(false);
+    expect(s.capHit).toBeNull();
+    expect(s.notice).toBeNull();
+    // After a reload, the state frame says the same.
+    const r = applyState(newSlice("s2"), { agent, capReached: true, capHit: hit, spendCapUsd: null, ancestorCaps: ["root"] } as never);
+    expect(r.capHit).toEqual(hit);
+    expect(r.ancestorCaps).toEqual(["root"]);
+  });
+
+  it("shows no cap banner for a park no cap holds — a resume waiting on recovery (X-64b)", () => {
+    const s = applyState(newSlice("s2"), { capReached: true, capHit: null, spendCapUsd: 100 } as never);
+    expect(s.capReached).toBe(false);
+  });
+
+  it("takes the ancestor hint live, and never from an unlinked frame (X-64b)", () => {
+    let s = reduceEvent(newSlice("s2"), { type: "ancestor-caps", holders: ["agent-1", "root"] } as unknown as WireEvent);
+    expect(s.ancestorCaps).toEqual(["agent-1", "root"]);
+    // An `added` frame built before the link carries no place and no hint.
+    s = applyState(s, { agent: null, ancestorCaps: [] } as never);
+    expect(s.ancestorCaps).toEqual(["agent-1", "root"]);
   });
 
   it("surfaces awaiting-approval / awaiting-input and clears the overlay", () => {

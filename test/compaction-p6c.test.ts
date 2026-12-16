@@ -273,6 +273,98 @@ describe("pre-send compaction pause (D-27 cancelable / hard)", () => {
     expect(session.status).toBe("idle");
   });
 
+  it("a cap hit at the card keeps the latch; after a raise the next call is the compaction (X-64b)", async () => {
+    const { driver, requests } = sequenceDriver([
+      turn("first", { promptTokens: 950, completionTokens: 100 }),
+      summary("## Goal\ncompacted after the raise.\n"),
+      turn("second", { promptTokens: 20, completionTokens: 5 }),
+    ]);
+    const session = new Session({
+      config: configWith({ triggerModes: ["hard"], bufferTokens: 100 }),
+      driver,
+      systemPrompt: SYS,
+      contextWindow: 1_000,
+    });
+    await session.send("one");
+    await session.send("two");
+    expect(session.status).toBe("awaiting-compaction");
+    // A cap is reached while the card waits (unpriced: $0 spent, a $0 cap).
+    await session.setSpendCap(0);
+    await session.resolveCompaction(false); // Compact — refused by the cap
+    expect(requests).toHaveLength(1); // no summary call, no uncompacted turn
+    expect(session.capReached).toBe(true);
+    expect(session.needsCompaction).toBe(true); // the latch is kept
+    await session.setSpendCap(null); // the raise resumes: compact first, no second card
+    expect(requests).toHaveLength(3);
+    expect(session.conversation.entries.filter((e) => e.type === "compaction")).toHaveLength(1);
+    expect(requests[2]!.messages.map((m) => m.role)).toEqual(["system", "user"]); // the turn went compacted
+    expect(session.status).toBe("idle");
+  });
+
+  it("a cap-refused Compact is good only for its turn: after a hard Stop the next send asks again (X-64b)", async () => {
+    const { driver, requests } = sequenceDriver([turn("first", { promptTokens: 950, completionTokens: 100 })]);
+    const session = new Session({
+      config: configWith({ triggerModes: ["cancelable"], bufferTokens: 100 }),
+      driver,
+      systemPrompt: SYS,
+      contextWindow: 1_000,
+    });
+    const released: string[] = [];
+    session.onEvent((e) => e.type === "cap-released" && released.push(e.type));
+    await session.send("one");
+    await session.send("two");
+    await session.setSpendCap(0);
+    await session.resolveCompaction(false); // refused by the cap: parked
+    expect(session.capReached).toBe(true);
+    session.stop("hard");
+    expect(session.capReached).toBe(false);
+    expect(released).toEqual(["cap-released"]); // the banner goes with the park
+    await session.setSpendCap(null);
+    await session.send("three, after the stop");
+    expect(session.status).toBe("awaiting-compaction"); // the card, with its Skip
+    expect(requests).toHaveLength(1); // no summary call nobody approved
+  });
+
+  it("a new message after a cap-refused Compact asks again: the click was for its own turn (X-64b)", async () => {
+    const { driver, requests } = sequenceDriver([turn("first", { promptTokens: 950, completionTokens: 100 })]);
+    const session = new Session({
+      config: configWith({ triggerModes: ["cancelable"], bufferTokens: 100 }),
+      driver,
+      systemPrompt: SYS,
+      contextWindow: 1_000,
+    });
+    await session.send("one");
+    await session.send("two");
+    await session.setSpendCap(0);
+    await session.resolveCompaction(false); // refused by the cap: parked, the click remembered
+    expect(session.capReached).toBe(true);
+    // No Stop: the person just types — a new turn, which parks on the cap again.
+    await session.send("three");
+    expect(session.capReached).toBe(true);
+    await session.setSpendCap(null);
+    expect(session.status).toBe("awaiting-compaction"); // asked again, Skip offered
+    expect(requests).toHaveLength(1); // no silent summary
+  });
+
+  it("a trigger-mode switch drops a cap-refused Compact click (X-64b)", async () => {
+    const { driver, requests } = sequenceDriver([turn("first", { promptTokens: 950, completionTokens: 100 })]);
+    const session = new Session({
+      config: configWith({ triggerModes: ["cancelable", "hard"], bufferTokens: 100 }),
+      driver,
+      systemPrompt: SYS,
+      contextWindow: 1_000,
+    });
+    await session.send("one");
+    await session.send("two");
+    await session.setSpendCap(0);
+    await session.resolveCompaction(false);
+    session.setTriggerMode("hard");
+    await session.setSpendCap(null); // the resume asks under the new mode's card
+    expect(session.status).toBe("awaiting-compaction");
+    expect(session.awaitingCompaction).toMatchObject({ mode: "hard" });
+    expect(requests).toHaveLength(1);
+  });
+
   it("suggest / manual never pause the loop", async () => {
     const { driver } = sequenceDriver([
       turn("first", { promptTokens: 950, completionTokens: 100 }),

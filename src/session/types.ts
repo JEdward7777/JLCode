@@ -29,6 +29,21 @@ export interface QueuedMessage {
  *  receiver will read, header line included. */
 export type InboundMessage = InboundMeta & { text: string };
 
+/** The spend cap that stopped a thread (X-64b): caps nest, so a thread can be
+ *  under its own and one on each ancestor that set one — this names whichever
+ *  it hit, with that holder's figures. */
+export interface CapHit {
+  /** The holder's name in its tree ("root", "agent-2"); null outside a tree. */
+  holder: string | null;
+  /** The holder's session — where a raise of this cap goes. */
+  holderSessionId: string;
+  /** The cap is the stopped thread's own. */
+  own: boolean;
+  /** The holder's total (its own spend plus everything under it): what the cap measured. */
+  spendUsd: number;
+  capUsd: number;
+}
+
 /** How a sub-tree stands, for the parent's "waiting for you" flag (X-56 Q10/Q11)
  *  and the counts the rail will nest (P9e). Descendants only — not the agent itself. */
 export interface SubtreeSummary {
@@ -367,7 +382,16 @@ export type SessionEvent =
   // prefix. `tokens: 0` means not measured yet (fresh branch, or just compacted).
   | { type: "context"; tokens: number; threshold?: number; window?: number }
   | { type: "cap"; capUsd: number | null } // the spend cap was set/raised/cleared (D-33)
-  | { type: "cap-reached"; spendUsd: number; capUsd: number } // breach → no further LLM call (D-33); spendUsd = the figure the cap measured (X-64)
+  // Breach → no further LLM call (D-33). The cap that bound (X-64b): its holder,
+  // and that holder's total (`spendUsd`) and cap. Re-sent while parked when the
+  // binding cap changes (a raise freed one cap but another still holds).
+  | ({ type: "cap-reached" } & CapHit)
+  // A park on the cap was released (X-64b): a raise or clear on this thread or
+  // an ancestor let it go on — it may not have had a `cap` event of its own.
+  | { type: "cap-released" }
+  // The ancestors whose caps also bind this thread, nearest first (X-64b) —
+  // the chip's hint. Names only, never their figures.
+  | { type: "ancestor-caps"; holders: string[] }
   // Ground-truth usage says the next request would exceed the budget (D-44). The
   // mode is what *would* happen (auto/manual/suggest/cancelable/hard, D-27);
   // compaction itself is stubbed until P6b, so P6a only announces. `forced` marks

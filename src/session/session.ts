@@ -83,6 +83,7 @@ import type {
   ApprovalDecision,
   ApprovalRequest,
   AskUserAnswer,
+  CapHit,
   AskUserQuestion,
   AskUserRequest,
   CompactionRequest,
@@ -141,9 +142,15 @@ export interface AgentHost {
    *  concurrency cap (D-89)? False → it waits `queued`, and the host starts it
    *  (`startQueued`) when a slot frees, FIFO. */
   admit(session: Session): boolean;
-  /** Whole-tree spend (D-33), from the root down, closed agents included:
-   *  what the cap is measured against (until caps nest, X-64). */
+  /** Whole-tree spend (D-33), from the root down, closed agents included. */
   treeSpendUsd(session: Session): number;
+  /** The first spend cap this session is over (X-64b): its own, measured
+   *  against its total, then each ancestor's against that ancestor's total,
+   *  nearest first. Undefined when none binds. A host without it (a test
+   *  stub) falls back to this session's own cap against the tree's spend. */
+  capHit?(session: Session): CapHit | undefined;
+  /** Names of the ancestors that hold a cap (X-64b), nearest first. */
+  ancestorCaps?(session: Session): string[];
   /** This session's descendants, for the parent's "waiting for you" flag. */
   subtree(session: Session): SubtreeSummary;
   /** Hand the question this session just paused on — addressed to its parent
@@ -190,7 +197,8 @@ export interface SessionOptions {
   onAddRoot?: (dir: string) => void;
   /** Resume from an existing (loaded) conversation instead of a fresh one. */
   conversation?: Conversation;
-  /** Initial whole-tree spend cap in USD (D-33). Breach → no further LLM call. */
+  /** Initial spend cap in USD (D-33): limits this thread's total — its own
+   *  spend plus every agent under it (X-64b). Breach → no further LLM call. */
   spendCapUsd?: number;
   /** Background-task registry (D-34); a fresh one is created if omitted. Either
    *  way the Session binds its process directory (R7): only it knows the
@@ -486,8 +494,20 @@ export class Session {
    *  (fork/rewind don't refund). Agents under it are not in it: see
    *  {@link totalSpendUsd} (X-64). */
   spendUsd = 0;
-  /** Optional spend cap (D-33); at/over it, no further LLM call is made. */
+  /** This thread's **own** spend cap (D-33), if one was set on it: it limits
+   *  this thread plus every agent under it (X-64b). Never copied from an
+   *  ancestor — an ancestor's cap binds through the host's `capHit`. */
   spendCapUsd: number | undefined;
+  /** The cap last announced as holding this thread's park (X-64b): what a
+   *  re-announce compares against. Undefined once a release was announced —
+   *  including a park only waiting on recovery from a fault (D-46), which no
+   *  cap holds and which no raise button may act on. */
+  private lastCapHit: CapHit | undefined;
+  /** A person chose Compact on the card, but a cap refused the summary call
+   *  (X-64b): the resume compacts without asking again. Good only for the
+   *  turn and the trigger mode it was clicked in (D-27): a hard Stop, a new
+   *  turn or a mode switch clears it, and the next crossing asks again. */
+  private compactChosen = false;
   /** True once a cap breach has blocked the next LLM call, until the cap is
    *  raised. Nothing is killed — the loop just declines to continue (D-33). */
   capReached = false;
@@ -858,6 +878,7 @@ export class Session {
     // comfortably inside the old one may already be over this one. Re-evaluate
     // from what we know rather than waiting for the next usage report.
     this.needsCompaction = false;
+    this.compactChosen = false;
     this.emit({
       type: "config",
       configId: next.config.id,
@@ -1202,29 +1223,79 @@ export class Session {
     }
   }
 
-  /** Set / raise / clear the spend cap (D-33). Raising above current spend after
-   *  a breach clears the block and resumes the paused loop; nothing is killed. */
+  /** Set / raise / clear this thread's own spend cap (D-33). Raising above
+   *  its total after a breach clears the block and resumes the paused loop —
+   *  unless another cap (an ancestor's, X-64b) still binds; nothing is killed.
+   *  In a tree, go through `AgentCoordinator.setCap`: it rechecks the agents
+   *  under this one, whom this cap also limits. */
   async setSpendCap(capUsd: number | null): Promise<void> {
     this.spendCapUsd = capUsd ?? undefined;
+    // The client reads `cap` as "the park is released"; one still held is
+    // announced again below, naming the cap that holds it now.
     this.emit({ type: "cap", capUsd });
     // Under a persistence fault nothing resumes (D-46): the cap is recorded and
     // the park kept, and recovery resumes it if this raise freed it.
-    if (this.pendingPersistence) return;
-    await this.resumeFromCap();
+    if (this.pendingPersistence) {
+      this.reannounceCap(true);
+      return;
+    }
+    await this.resumeFromCap(true);
+  }
+
+  /** A cap above this thread moved (X-64b, the coordinator's call): resume
+   *  if no cap binds now, else keep the park and name whichever cap does. */
+  async recheckCap(): Promise<void> {
+    if (this.pendingPersistence) return this.reannounceCap(false);
+    await this.resumeFromCap(false);
+  }
+
+  /** The ancestors whose caps bind this thread changed (X-64b). */
+  reportAncestorCaps(holders: string[]): void {
+    this.emit({ type: "ancestor-caps", holders });
+  }
+
+  /** Names of the ancestors holding a cap that binds this thread too (X-64b). */
+  get ancestorCaps(): string[] {
+    return this.agentHost?.ancestorCaps?.(this) ?? [];
+  }
+
+  /** Still parked: (re)announce the cap that holds it — always after a `cap`
+   *  event (which the client reads as a release), else only when the binding
+   *  cap is a different one than last announced. No cap holds it any more
+   *  but a persistence fault keeps it parked until recovery (D-46): announce
+   *  the release, never the old cap — whose banner buttons would *lower* the
+   *  cap just raised. `capReached` stays set for `afterRecovery`. */
+  private reannounceCap(always: boolean): void {
+    if (!this.capReached) return;
+    const hit = this.capBinding();
+    if (!hit) {
+      if (this.lastCapHit || always) this.emit({ type: "cap-released" });
+      this.lastCapHit = undefined;
+      return;
+    }
+    const prev = this.lastCapHit;
+    const changed = !prev || prev.holderSessionId !== hit.holderSessionId || prev.capUsd !== hit.capUsd;
+    this.lastCapHit = hit;
+    if (always || changed) this.emit({ type: "cap-reached", ...hit });
   }
 
   /** Resume a turn parked on the spend cap, if the cap now allows it — the
    *  one path for a raise and for recovery from a persistence fault. A raise
-   *  resumes every parked member of a tree at once; the width cap must hold
+   *  resumes every parked member of a subtree at once; the width cap must hold
    *  through that too (D-89), so a resume asks for a slot like an
-   *  agent-started turn does, and waits `queued` for one. */
-  private async resumeFromCap(): Promise<void> {
-    if (!this.capReached || this.capBlocked()) return;
+   *  agent-started turn does, and waits `queued` for one. `announced`: a `cap`
+   *  event just went out, so a park that holds is re-announced. */
+  private async resumeFromCap(announced = false): Promise<void> {
+    if (!this.capReached) return;
+    if (this.capBlocked()) return this.reannounceCap(announced);
     // Asked before the park is released (the rule on `advance`, D-99): a
     // throwing `admit` leaves the turn parked on the cap, where the next raise
     // finds it, rather than unparked with nothing resuming it.
     const admitted = !this.agentHost || this.agentHost.admit(this);
     this.capReached = false;
+    this.lastCapHit = undefined;
+    // No `cap` event reaches a thread whose ancestor's cap moved: say so.
+    if (!announced) this.emit({ type: "cap-released" });
     if (!admitted) {
       this.queuedResume = "cap";
       this.status = "queued";
@@ -1233,17 +1304,60 @@ export class Session {
     await this.advance(); // resume where the breach paused us
   }
 
-  /** At/over the cap → the next LLM call is declined (D-33). */
+  /** At/over a cap → the next LLM call is declined (D-33). */
   private capBlocked(): boolean {
-    // In an agent tree the cap is the tree's (D-33 "whole-tree", D-35): every
-    // member carries the root's cap and measures the whole tree against it.
-    return this.spendCapUsd !== undefined && this.capSpendUsd >= this.spendCapUsd;
+    return this.capBinding() !== undefined;
   }
 
-  /** The figure the cap is measured against (D-33): the whole tree's spend in
-   *  an agent tree, else this thread's own. What the cap banner quotes (X-64). */
-  get capSpendUsd(): number {
-    return this.agentHost ? this.agentHost.treeSpendUsd(this) : this.spendUsd;
+  /** The cap that binds now, if any (X-64b). Caps nest: in a tree, this
+   *  thread's own cap measures its total (own + everything under it), and each
+   *  ancestor's cap measures that ancestor's total — the host walks them,
+   *  nearest first. Outside a tree, its own cap against its own spend. */
+  capBinding(): CapHit | undefined {
+    const host = this.agentHost;
+    if (host?.capHit) return host.capHit(this);
+    const cap = this.spendCapUsd;
+    if (cap === undefined) return undefined;
+    // A host without `capHit` (a stub) measures the tree, as before X-64b.
+    const spent = host ? host.treeSpendUsd(this) : this.spendUsd;
+    if (spent < cap) return undefined;
+    return { holder: this.agentInfo?.name ?? null, holderSessionId: this.id, own: true, spendUsd: spent, capUsd: cap };
+  }
+
+  /** The cap holding this thread's park, for the state frame (X-64b) —
+   *  always the live one. Null when not parked, and null when parked but no
+   *  cap holds it any more: a resume waiting on recovery from a fault (D-46)
+   *  or on a slot, which the client shows without a cap banner. */
+  get capHit(): CapHit | null {
+    if (!this.capReached) return null;
+    return this.capBinding() ?? null;
+  }
+
+  /** A Stop ended a cap park (X-64b): release it, and say so — the client
+   *  keeps its banner until told, and a `stopped` alone does not say which. */
+  private releaseCapPark(): void {
+    const was = this.capReached;
+    this.capReached = false;
+    this.lastCapHit = undefined;
+    if (!was) return;
+    try {
+      this.emit({ type: "cap-released" });
+    } catch (err) {
+      // A listener's throw must not cost the Stop its rest (D-99).
+      this.reportInternal("could not announce the released cap park", err, "error");
+    }
+  }
+
+  /** Park the turn on the spend cap (D-33) if one binds: decline the next LLM
+   *  call, kill nothing, and name the cap (X-64b). A raise resumes it. */
+  private parkOnCap(): boolean {
+    const hit = this.capBinding();
+    if (!hit) return false;
+    this.capReached = true;
+    this.lastCapHit = hit;
+    this.emit({ type: "cap-reached", ...hit });
+    this.status = "idle";
+    return true;
   }
 
   // ---- Sub-agents (X-56, D-88/D-89). The tree itself — names, depth, keys, the
@@ -1272,7 +1386,7 @@ export class Session {
 
   /** Whole-tree spend when in a tree, else this session's own (D-33). */
   get treeSpendUsd(): number {
-    return this.capSpendUsd;
+    return this.agentHost ? this.agentHost.treeSpendUsd(this) : this.spendUsd;
   }
 
   /** This thread's total (X-64): its own spend plus every agent under it,
@@ -1556,6 +1670,9 @@ export class Session {
    *  true once the overlay entry lands; false if there was nothing to compact or
    *  the summary call failed (the caller decides how to proceed). */
   async compact(opts: { forced?: boolean } = {}): Promise<boolean> {
+    // A summary is a model call (D-33, X-64b): over a cap, none is made. The
+    // callers treat this as "nothing compacted"; the loop's own check parks.
+    if (this.capBlocked()) return false;
     // Compact the branch the turn is building, not whatever the reader has
     // navigated to since (H-05) — it is that branch's prefix we're about to resend.
     const leafId = this.workingLeaf;
@@ -1631,6 +1748,7 @@ export class Session {
         : `${summary}\n\n## Todo list\n${capitalize(todoCensus(todos))} — call ${TODO_READ} for the current list.`;
     const entry = this.pushEntry({ type: "compaction", summary: withTodos, replayCut: true });
     this.needsCompaction = false;
+    this.compactChosen = false;
     // The prefix above the cut is no longer sent, so the last reading now
     // describes a request that will never be made again (X-24). Back to
     // unmeasured until the next turn reports real usage.
@@ -1644,6 +1762,7 @@ export class Session {
    *  re-resolves + announces (mirrors setModeApproval). */
   setTriggerMode(mode: CompactionTrigger): void {
     this.triggerMode = mode;
+    this.compactChosen = false; // a Compact click was made under the old mode's contract
     this.emit({ type: "trigger-mode", mode });
   }
 
@@ -1688,7 +1807,10 @@ export class Session {
         this.needsCompaction = false; // proceed uncompacted this turn (accepted overshoot)
       } else {
         const ok = await this.compact();
-        if (!ok) this.needsCompaction = false;
+        // Refused by a cap (X-64b): the latch stays, and so does the choice —
+        // the loop parks on the cap, and the resume compacts first.
+        if (!ok && this.capBlocked()) this.compactChosen = true;
+        else if (!ok) this.needsCompaction = false;
       }
     });
   }
@@ -1768,6 +1890,10 @@ export class Session {
       });
       return false;
     }
+    if (this.capBlocked()) {
+      this.emit({ type: "error", message: "Can't compact: a spend cap is reached, and the summary is a model call. Raise the cap first." });
+      return false;
+    }
     this.alignOutOfTurn(); // the config invariant: summarize with this branch's model
     return this.compact();
   }
@@ -1830,9 +1956,10 @@ export class Session {
     this.pendingCompaction = undefined;
     this.pendingStall = undefined;
     this.queuedResume = false;
+    this.compactChosen = false;
     const ended = this.turnLeaf !== undefined;
     this.turnLeaf = undefined;
-    this.capReached = false;
+    this.releaseCapPark();
     this.turnGen++;
     try {
       this.status = this.pendingPersistence ? "awaiting-persistence" : "idle";
@@ -1865,7 +1992,13 @@ export class Session {
     // resume an answer queued (P9d) has nothing to park on — any Stop ends it.
     const resumeWasQueued = this.queuedResume;
     this.queuedResume = false;
+    // A queued resume parks again on a soft Stop only if a cap still holds
+    // it (X-64b) — a park nothing holds would block delivery with no banner.
+    // Else the Stop ends it, as it ends a resumed turn that was running.
+    const capStillHolds = resumeWasQueued === "cap" && this.capBlocked();
     if (scope === "hard") {
+      // The turn a Compact click was for is over (X-64b, D-27).
+      this.compactChosen = false;
       this.abortController?.abort();
       // Foreground only: background processes survive Stop (D-104).
       this.tasks?.killForeground("stop");
@@ -1903,11 +2036,23 @@ export class Session {
         scope === "hard" ||
         resumeWasQueued === "answer" ||
         resumeWasQueued === "wake" ||
+        (resumeWasQueued === "cap" && !capStillHolds) ||
         (this.turnLeaf !== undefined && unansweredToolCalls(this.conversation, this.turnLeaf).length > 0);
       const endsTurn = ends && this.turnLeaf !== undefined;
       if (endsTurn) this.stoppedTurn = true;
       this.settleStopped();
-      if (!ends && resumeWasQueued === "cap") this.capReached = true;
+      if (!ends && capStillHolds) {
+        this.capReached = true;
+        // The client was told `cap` / `cap-released` when the raise queued the
+        // resume: name the cap that holds it again, or the pane shows no banner
+        // and no raise while deliveries wait on the park (X-64b).
+        try {
+          this.reannounceCap(true);
+        } catch (err) {
+          // A listener's throw must not cost the Stop its rest (D-99).
+          this.reportInternal("could not announce the re-parked cap", err, "error");
+        }
+      }
       // A hard stop of a turn that was *suspended* — a card, the round budget,
       // or parked on the spend cap — ends it here, and no `advance` tail will
       // ever run for it. So do that tail's work now: release its pin (and the
@@ -1919,7 +2064,7 @@ export class Session {
       // all but parked process notices, so there is nothing to drain.
       if (ends) {
         this.turnLeaf = undefined;
-        this.capReached = false;
+        this.releaseCapPark();
         this.turnGen++;
         // Guarded like `advance`'s settle tail (D-99): the pin is already
         // released, so a throw here would cost the `settled` below — and with
@@ -1984,6 +2129,9 @@ export class Session {
     if (before === "queued") {
       if (this.queuedResume === "cap") {
         this.queuedResume = false;
+        // Silent on purpose: `afterRecovery` → `resumeFromCap` → `reannounceCap`
+        // announces the park (or resumes it) once the fault clears (X-64b).
+        // Drop that chain and this park goes bannerless.
         this.capReached = true;
       }
       // A Wake waiting for a slot (P9f) is simply not taken: the agent is
@@ -2203,6 +2351,14 @@ export class Session {
       return;
     }
     const elapsedMin = Math.round(this.tasks.elapsedMs(taskId) / 60000);
+    // The question is a model call (D-33, X-64b): over a cap, don't ask —
+    // keep the command and ask again later, when a raise may have freed it.
+    const hit = this.capBinding();
+    if (hit) {
+      this.watchdogNote(`fired for ${taskId} after ~${elapsedMin} min, but a spend cap binds (${hit.own ? "this thread's" : `${hit.holder}'s`}); not asked — keeping it.`);
+      this.armWatchdog(taskId);
+      return;
+    }
     this.watchdogNote(`fired for ${taskId} after ~${elapsedMin} min; asking the model (decide_kill)… — no answer note after this means the call is still pending.`);
     const askedAt = Date.now();
     let action: WatchdogAction = "keep";
@@ -2703,6 +2859,7 @@ export class Session {
     this.stoppedTurn = false;
     this.yieldTurn = false;
     this.queuedResume = false; // a parked turn a raise had queued is abandoned
+    this.compactChosen = false; // a Compact click was for the turn it was made in (X-64b)
   }
 
   /** The heal half of taking a turn — split from `takeTurn` because it writes
@@ -3220,16 +3377,10 @@ export class Session {
         if (!spoken) break;
       }
 
-      // Spend cap (D-33): at/over the cap, decline the next LLM call. Kill
-      // nothing; just pause so the user can raise the cap (which resumes us).
-      if (this.capBlocked()) {
-        this.capReached = true;
-        // Quote the figure the check measured (X-64), not this thread's own
-        // spend — in a tree that is the whole tree's, which is higher.
-        this.emit({ type: "cap-reached", spendUsd: this.capSpendUsd, capUsd: this.spendCapUsd! });
-        this.status = "idle";
-        return;
-      }
+      // Spend cap (D-33): at/over any cap that binds this thread — its own,
+      // or an ancestor's (X-64b) — decline the next LLM call. Kill nothing;
+      // just pause so the user can raise that cap (which resumes us).
+      if (this.parkOnCap()) return;
 
       // Out of budget (D-79). Every tool call this turn issued has run and its
       // result is on the tree, so the pause costs nothing to hold and nothing to
@@ -3256,10 +3407,16 @@ export class Session {
       // decision; `suggest`/`manual` don't gate the loop (the UI offers a button).
       // The forced over-window path is handled by the turn wrapper below.
       if (this.needsCompaction) {
-        if (this.triggerMode === "auto") {
+        if (this.triggerMode === "auto" || this.compactChosen) {
           const ok = await this.compact();
           if (this.stopScope) return this.settleStopped();
-          if (!ok) this.needsCompaction = false; // nothing to do / failed — don't spin
+          // A cap refused it (X-64b): keep the latch — the park below holds
+          // the turn, and the resume compacts before sending anything.
+          if (ok) this.compactChosen = false;
+          else if (!this.capBlocked()) {
+            this.compactChosen = false;
+            this.needsCompaction = false; // nothing to do / failed — don't spin
+          }
         } else if (this.triggerMode === "cancelable" || this.triggerMode === "hard") {
           this.raiseCompactionPause(this.triggerMode);
           return; // paused awaiting-compaction; resolveCompaction resumes the turn
@@ -3296,7 +3453,16 @@ export class Session {
       // this prefix, so the ask also writes the cache that turn then reads.
       await this.maybeAutoTitle();
 
+      // Again right before the call (X-64b): a compaction or title ask above
+      // may have spent, and a sibling's spend moves an ancestor's total. This
+      // is the same turn boundary as the check above, so parking here resumes
+      // the same way.
+      if (this.parkOnCap()) return;
+
       const result = await this.assistantTurnWithRestart();
+      // Parked on a cap inside the turn (X-64b): the round was not taken —
+      // the resume makes it, and counts it then.
+      if (!result && this.capReached && !this.stopScope) return;
       this.toolRounds++; // spent whether or not it answered — a failed round is a round
       if (!result) {
         if (this.stopScope) this.settleStopped(); // aborted by a hard stop
@@ -3643,7 +3809,11 @@ export class Session {
     this.overWindow = false;
     this.announceOverWindow();
     if (this.stopScope) return undefined;
+    // The summary is a model call too (X-64b): over a cap, park instead.
+    if (this.parkOnCap()) return undefined;
     const compacted = await this.compact({ forced: true });
+    // The summary just spent (X-64b): check again before the retry.
+    if (compacted && !this.stopScope && this.parkOnCap()) return undefined;
     if (this.stopScope || !compacted) {
       if (!this.stopScope) this.status = "idle"; // couldn't compact — surfaced, latched
       return undefined;

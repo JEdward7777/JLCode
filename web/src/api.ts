@@ -331,9 +331,11 @@ export interface SessionState {
   question?: AskUserRequest; // the pending ask_user form, if any (D-18)
   spendUsd?: number; // this thread's own spend so far, every branch (D-33); agents under it are in subtree.spendUsd
   totalSpendUsd?: number; // own + every agent under it, closed ones included (X-64)
-  treeSpendUsd?: number; // the whole tree's spend: what the cap measures today (D-33, X-64)
-  spendCapUsd?: number | null; // the spend cap, if set (D-33)
+  treeSpendUsd?: number; // the whole tree's spend (D-33, X-64)
+  spendCapUsd?: number | null; // this thread's own cap, if set: limits its total (D-33, X-64b)
   capReached?: boolean; // breach → the loop declined the next LLM call (D-33)
+  capHit?: CapHit | null; // the cap holding the park — its own or an ancestor's (X-64b)
+  ancestorCaps?: string[]; // ancestors whose caps bind it too, nearest first (X-64b)
   tasks?: TaskView[]; // running background commands (D-34)
   queue?: QueuedMessage[]; // pending queued messages (D-34)
   todos?: TodoItem[]; // the shared todo list, folded from this branch's ops (X-31)
@@ -386,6 +388,16 @@ export interface ClosedAgent {
   conversationId: string;
   /** Agents recorded below it, folded away with it. */
   below: number;
+}
+
+/** The spend cap that stopped a thread (X-64b, mirrors the server's
+ *  `CapHit`): its holder and that holder's total and cap. */
+export interface CapHit {
+  holder: string | null;
+  holderSessionId: string;
+  own: boolean;
+  spendUsd: number;
+  capUsd: number;
 }
 
 /** A session's descendants, summed (mirrors the server's `SubtreeSummary`). */
@@ -842,7 +854,8 @@ export async function resolvePersistence(
   };
 }
 
-/** Set / raise / clear the whole-tree spend cap in USD (D-33); null clears it. */
+/** Set / raise / clear a thread's own spend cap in USD (D-33): it limits that
+ *  thread plus every agent under it (X-64b). null clears it. */
 export async function setCap(id: string, capUsd: number | null): Promise<void> {
   await postJson(`/session/${id}/cap`, { capUsd });
 }

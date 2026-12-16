@@ -8,6 +8,7 @@
  */
 import type {
   AgentInfo,
+  CapHit,
   ClosedAgent,
   RestState,
   SubtreeSummary,
@@ -80,11 +81,17 @@ export interface SessionSlice {
   /** What the agents under it spent, closed ones included (X-64): its own
    *  plus this is its total. 0 with no agents below. */
   belowUsd: number;
+  /** This thread's **own** cap (D-33): it limits its total, own plus every
+   *  agent under it (X-64b). Never an ancestor's. */
   capUsd: number | null;
   capReached: boolean;
-  /** The figure the cap was measured against when it last stopped this thread
-   *  (X-64) — the whole tree's, in an agent tree. What the cap banner quotes. */
-  capSpentUsd: number | null;
+  /** The cap holding the park (X-64b) — this thread's own or an ancestor's,
+   *  with that holder's total and cap. What the cap banner names and quotes,
+   *  and where its raise buttons go. Null when not parked. */
+  capHit: CapHit | null;
+  /** Ancestors whose caps bind this thread too, nearest first (X-64b): the
+   *  chip's hint. Names only. */
+  ancestorCaps: string[];
   tasks: TaskView[];
   queue: QueuedMessage[];
   /** The shared todo list (X-31), folded server-side from this branch's ops.
@@ -181,7 +188,8 @@ export function newSlice(id: string, model = ""): SessionSlice {
     belowUsd: 0,
     capUsd: null,
     capReached: false,
-    capSpentUsd: null,
+    capHit: null,
+    ancestorCaps: [],
     tasks: [],
     queue: [],
     todos: [],
@@ -258,9 +266,15 @@ export function applyState(s: SessionSlice, state: SessionState): SessionSlice {
   next.pendingAsk = state.question ?? null;
   if (typeof state.spendUsd === "number") next.spendUsd = state.spendUsd;
   if (state.spendCapUsd !== undefined) next.capUsd = state.spendCapUsd;
-  if (typeof state.capReached === "boolean") next.capReached = state.capReached;
-  // What the cap measures (X-64) — quoted by the banner after a reload.
-  if (typeof state.treeSpendUsd === "number") next.capSpentUsd = state.treeSpendUsd;
+  // Parked but no cap holds it (X-64b): a resume waiting on recovery from a
+  // fault, or on a slot. No cap banner for that — its buttons would act on a
+  // cap that is no longer the reason.
+  if (typeof state.capReached === "boolean") next.capReached = state.capReached && state.capHit !== null;
+  // Which cap holds the park (X-64b) — named by the banner after a reload.
+  if (state.capHit !== undefined) next.capHit = state.capHit ?? null;
+  // Only from a linked frame: an `added` frame built before the link would
+  // erase an `ancestor-caps` event that outran it (as with `agent` above).
+  if (state.agent && Array.isArray(state.ancestorCaps)) next.ancestorCaps = state.ancestorCaps;
   if (state.tasks) next.tasks = state.tasks;
   if (state.queue) next.queue = state.queue;
   if (state.todos) next.todos = state.todos;
@@ -417,16 +431,32 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
     case "spend":
       return { ...s, spendUsd: e.totalUsd as number };
     case "cap":
-      return { ...s, capUsd: (e.capUsd as number | null) ?? null, capReached: false };
-    case "cap-reached":
+      // Its own cap moved. A park another cap still holds is re-announced by
+      // a `cap-reached` right after (X-64b).
+      return { ...s, capUsd: (e.capUsd as number | null) ?? null, capReached: false, capHit: null };
+    case "cap-released":
+      // A raise above it let it go on (X-64b): no `cap` event of its own came.
+      return { ...s, capReached: false, capHit: null, ...(s.noticeKind === "cap" ? { notice: null, noticeKind: null } : {}) };
+    case "ancestor-caps":
+      return { ...s, ancestorCaps: (e.holders as string[] | undefined) ?? [] };
+    case "cap-reached": {
+      const hit: CapHit = {
+        holder: (e.holder as string | null | undefined) ?? null,
+        holderSessionId: (e.holderSessionId as string | undefined) ?? s.id,
+        own: (e.own as boolean | undefined) ?? true,
+        spendUsd: e.spendUsd as number,
+        capUsd: e.capUsd as number,
+      };
+      const whose = hit.own ? "" : ` on ${hit.holder ?? "an ancestor"}`;
       return {
         ...s,
         capReached: true,
-        capSpentUsd: e.spendUsd as number,
+        capHit: hit,
         working: false,
-        notice: `Spend cap reached ($${(e.spendUsd as number).toFixed(4)} / $${(e.capUsd as number).toFixed(2)}). Raise it to continue.`,
+        notice: `Spend cap${whose} reached ($${hit.spendUsd.toFixed(4)} / $${hit.capUsd.toFixed(2)}). Raise it to continue.`,
         noticeKind: "cap",
       };
+    }
     case "stopped":
       return {
         ...s,

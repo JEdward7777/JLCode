@@ -32,7 +32,7 @@ import { MODES, type Mode, type ModelConfig } from "../config/types.js";
 import type { Conversation } from "../conversation/types.js";
 import { agentConversationId, type AgentRecord } from "../persist/conversation-store.js";
 import type { AgentHost, Session, WakeOutcome } from "./session.js";
-import type { AskUserRequest, ClosedAgent, InboundMessage, QueuedMessage, SessionEvent, SubtreeSummary } from "./types.js";
+import type { AskUserRequest, CapHit, ClosedAgent, InboundMessage, QueuedMessage, SessionEvent, SubtreeSummary } from "./types.js";
 
 /** The root thread's name, as its sub-agents see it. */
 export const ROOT_AGENT_NAME = "root";
@@ -95,9 +95,15 @@ interface Tree {
   /** Spend of recorded agents that are **not loaded** — closed, or folded
    *  under a closed one — by agent id (D-33). Set from the session's own
    *  figure when it unloads; folded from its log, as a loaded session folds its
-   *  own, for one that was never loaded in this process. The cap is the
-   *  tree's, and closing an agent must not hand its spend back (H-18a). */
+   *  own, for one that was never loaded in this process. A cap measures its
+   *  holder's total, and closing an agent must not hand its spend back (H-18a). */
   offline: Map<string, number>;
+  /** Own spend caps of agents that are **not loaded**, by agent id (X-64b):
+   *  set from the session when it unloads, put back when it loads again, so
+   *  a close and a reopen (which an agent can do to its child) never sheds a
+   *  cap a person set. In memory only, like every cap (D-33): a restart
+   *  forgets them, the root's included. */
+  caps: Map<string, number>;
 }
 
 /** What a Wake did across a subtree (P9f), by agent name. */
@@ -157,7 +163,12 @@ function describeStatus(s: Session): string {
     case "awaiting-input":
       return s.asksParent ? "waiting on your answer to its question" : "waiting on the user's answer";
     case "idle": {
-      if (s.capReached) return "paused at the spend cap";
+      if (s.capReached) {
+        // Which cap (X-64b): its own, or one set on an agent above it.
+        const hit = s.capHit;
+        if (!hit || hit.own) return "paused at its own spend cap";
+        return `paused at the spend cap on ${hit.holder === ROOT_AGENT_NAME ? "the root thread" : `"${hit.holder}"`}`;
+      }
       const rest = s.restState;
       if (rest === "interrupted") return "interrupted mid-turn (the root's wake_agents resumes it)";
       if (rest === "owes-reply") {
@@ -194,7 +205,7 @@ export class AgentCoordinator implements AgentHost {
   /** Make a session the root of its own tree — every thread the human starts. */
   adoptRoot(session: Session): void {
     if (this.members.has(session.id)) return;
-    const tree = { waiting: [], nextIndex: undefined, records: undefined, offline: new Map() } as unknown as Tree;
+    const tree = { waiting: [], nextIndex: undefined, records: undefined, offline: new Map(), caps: new Map() } as unknown as Tree;
     const root = this.attach(session, { agentId: null, name: ROOT_AGENT_NAME, depth: 0 }, undefined, tree);
     tree.root = root;
   }
@@ -217,6 +228,9 @@ export class AgentCoordinator implements AgentHost {
       rootSessionId: tree.root?.session.id ?? session.id,
     });
     member.unsub = session.onEvent((e) => this.onEvent(member, e));
+    // Caps above it bind it too (X-64b): its chip's hint, once it is linked.
+    const above = this.ancestorCaps(session);
+    if (above.length > 0) session.reportAncestorCaps(above);
     // A parent's closed list and counts move when a child joins (P9f).
     for (let a = parent; a; a = a.parent) this.dirty.add(a);
     if (parent) this.scheduleFlush();
@@ -476,14 +490,14 @@ export class AgentCoordinator implements AgentHost {
   }
 
   /** A sub-agent starts at its parent's mode and approval policy (Q10) — or
-   *  the stricter `mode` it was spawned with (P9d) — and under its tree's
-   *  spend cap, measured against the whole tree (D-33). */
+   *  the stricter `mode` it was spawned with (P9d). It starts with **no spend
+   *  cap of its own** (X-64b): every cap above it binds it already, measured
+   *  against its holder's total, which the child's spend is part of. */
   private async inherit(child: Member, mode?: Mode): Promise<void> {
     const parent = child.parent!.session;
     // `modeAhead`: a tightening held for the parent's batch is already its
     // ceiling (P9f2) — a child spawned in that batch must not outlive it.
     child.session.setModeApproval(mode ? stricter(mode, parent.modeAhead) : parent.modeAhead, parent.approval);
-    await child.session.setSpendCap(child.tree.root.session.spendCapUsd ?? null);
   }
 
   /** `to` from `sender`'s point of view: "parent", or one of its own children by
@@ -563,7 +577,10 @@ export class AgentCoordinator implements AgentHost {
     const ceiling = parent.session.modeAhead;
     const mode = record.mode ? stricter(record.mode, ceiling) : ceiling;
     child.session.setModeApproval(mode, parent.session.approval);
-    this.track(child.session.setSpendCap(parent.tree.root.session.spendCapUsd ?? null));
+    // Its own cap, if a person set one before it was unloaded (X-64b) — never
+    // a copy of an ancestor's, which binds it through `capHit` anyway.
+    const cap = parent.tree.caps.get(record.agentId);
+    if (cap !== undefined) child.session.spendCapUsd = cap;
     return child;
   }
 
@@ -852,7 +869,11 @@ export class AgentCoordinator implements AgentHost {
     // must-fix 1, D-104) — `close_agent`'s subtree included.
     for (const x of all) x.session.disposeProcesses();
     for (const x of all.reverse()) {
-      if (x.agentId !== null) m.tree.offline.set(x.agentId, x.session.spendUsd);
+      if (x.agentId !== null) {
+        m.tree.offline.set(x.agentId, x.session.spendUsd);
+        if (x.session.spendCapUsd !== undefined) m.tree.caps.set(x.agentId, x.session.spendCapUsd);
+        else m.tree.caps.delete(x.agentId);
+      }
       x.session.clearAgentHost();
       x.parent?.children.delete(x);
       this.members.delete(x.session.id);
@@ -1078,14 +1099,51 @@ export class AgentCoordinator implements AgentHost {
     return [...lines, "Woken agents send you a notice when they finish a turn, as before."].join("\n");
   }
 
-  /** The spend cap is the tree's (D-33): set on any member, it applies to all,
-   *  and raising it resumes every member parked on it. */
+  /** Caps nest (D-33, X-64b): a cap belongs to the thread it was set on and
+   *  limits that thread's **total** — its own spend plus every agent under
+   *  it. It is never copied to the rest of the tree. Setting, raising or
+   *  clearing it rechecks everyone under it: a member no cap binds any more
+   *  resumes (through the width cap, as ever); one another cap still holds
+   *  stays parked, its banner naming that cap. */
   async setCap(session: Session, capUsd: number | null): Promise<void> {
     const m = this.members.get(session.id);
     if (!m) return session.setSpendCap(capUsd);
-    const others = this.treeMembers(m.tree).filter((x) => x !== m);
-    for (const x of others) this.track(x.session.setSpendCap(capUsd));
-    await session.setSpendCap(capUsd);
+    // The cap is set synchronously, before `setSpendCap`'s first await — so
+    // the rechecks below measure against the new figure.
+    const own = session.setSpendCap(capUsd);
+    const below = this.descendants(m);
+    // Their hint first, so a recheck's banner lands on a chip that agrees.
+    for (const x of below) x.session.reportAncestorCaps(this.ancestorCaps(x.session));
+    for (const x of below) this.track(x.session.recheckCap());
+    await own;
+  }
+
+  /** The first cap `session` is over (X-64b): its own against its total,
+   *  then each ancestor's against that ancestor's total, nearest first. A
+   *  holder's total is everything under it, closed and unloaded agents
+   *  included (H-18a), so closing an agent never frees a cap. */
+  capHit(session: Session): CapHit | undefined {
+    const m = this.members.get(session.id);
+    if (!m) {
+      const cap = session.spendCapUsd;
+      return cap !== undefined && session.spendUsd >= cap
+        ? { holder: null, holderSessionId: session.id, own: true, spendUsd: session.spendUsd, capUsd: cap }
+        : undefined;
+    }
+    for (let h: Member | undefined = m; h; h = h.parent) {
+      const cap = h.session.spendCapUsd;
+      if (cap === undefined) continue;
+      const total = h.session.spendUsd + this.belowSpendUsd(h);
+      if (total >= cap) return { holder: h.name, holderSessionId: h.session.id, own: h === m, spendUsd: total, capUsd: cap };
+    }
+    return undefined;
+  }
+
+  /** Names of `session`'s ancestors that hold a cap, nearest first (X-64b). */
+  ancestorCaps(session: Session): string[] {
+    const names: string[] = [];
+    for (let a = this.members.get(session.id)?.parent; a; a = a.parent) if (a.session.spendCapUsd !== undefined) names.push(a.name);
+    return names;
   }
 
   // ---- Background work.

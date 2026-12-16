@@ -255,8 +255,10 @@ function stateOf(session: Session): Record<string, unknown> {
     // flag, since a child's approvals go to the human, never to its parent.
     // `spendUsd` is this thread's own (every branch); `subtree.spendUsd` is what
     // the agents under it spent, closed ones included, and `totalSpendUsd` the
-    // two summed (X-64). `treeSpendUsd` is the whole tree's, which is what the
-    // spend cap measures today (D-33) — the figure the cap banner quotes.
+    // two summed (X-64). `treeSpendUsd` is the whole tree's. `spendCapUsd` is
+    // this thread's **own** cap, which limits its total (X-64b); `capHit`
+    // names the cap holding a park — its own or an ancestor's — with that
+    // holder's figures, and `ancestorCaps` the ancestors whose caps bind it.
     agent: session.agentInfo ?? null,
     subtree: session.subtree ?? null,
     // How the last turn came to rest — a sub-agent's dot reads "finished"
@@ -269,6 +271,8 @@ function stateOf(session: Session): Record<string, unknown> {
     treeSpendUsd: session.treeSpendUsd,
     spendCapUsd: session.spendCapUsd ?? null,
     capReached: session.capReached,
+    capHit: session.capHit,
+    ancestorCaps: session.ancestorCaps,
     tasks: session.taskList,
     queue: session.queuedMessages,
     todos: session.todos, // the shared list, folded from this branch's ops (X-31)
@@ -1001,8 +1005,9 @@ export function createServer(deps: ServerDeps): {
     return c.json(stateOf(session));
   });
 
-  // Set / raise / clear the whole-tree spend cap (D-33). Body: {capUsd: number|null}.
-  // Raising above current spend after a breach resumes the paused loop.
+  // Set / raise / clear this thread's own spend cap (D-33). Body: {capUsd: number|null}.
+  // It limits this thread plus every agent under it (X-64b); raising it
+  // resumes whoever under it no cap holds any more.
   app.post("/session/:id/cap", async (c) => {
     const session = manager.get(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
@@ -1011,7 +1016,7 @@ export function createServer(deps: ServerDeps): {
     if (body.capUsd === null) cap = null;
     else if (typeof body.capUsd === "number" && body.capUsd >= 0 && Number.isFinite(body.capUsd)) cap = body.capUsd;
     else return c.json({ error: "body must include 'capUsd' as a non-negative number or null" }, 400);
-    await agents.setCap(session, cap); // the tree's cap, on every member (D-33)
+    await agents.setCap(session, cap); // this thread's cap; rechecks its subtree (X-64b)
     await flushDurable();
     return c.json(stateOf(session));
   });

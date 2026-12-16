@@ -3,9 +3,9 @@
  * authoritative `cost` when reported (OpenRouter, cache-aware), else computed
  * from token counts × the config's fallback pricing. A thread's own spend is
  * the sum over every model call charged to its conversation — all branches,
- * plus out-of-band calls like the watchdog (§25) — so it only ever grows; the
- * agent tree's spend (what the cap measures) is the coordinator's
- * `treeSpendUsd` (X-64).
+ * plus out-of-band calls like the watchdog (§25) — so it only ever grows. A
+ * cap measures its holder's **total**, own plus everything under it, and caps
+ * nest (X-64b): the coordinator's `capHit` walks them.
  */
 import type { Usage } from "../llm/types.js";
 import type { ModelPricing } from "../config/types.js";

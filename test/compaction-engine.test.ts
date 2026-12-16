@@ -257,6 +257,34 @@ describe("forced over-window compact-and-retry (D-44b)", () => {
     expect(requests).toHaveLength(3);
   });
 
+  it("re-checks the cap after the forced summary spent, and the park costs no tool round (X-64b)", async () => {
+    const inner = sequenceDriver([
+      { throw: "This model's maximum context length is 1000 tokens" },
+      summary("## Goal\nrecovered summary.\n"),
+      turn("recovered answer", { promptTokens: 30, completionTokens: 5 }),
+    ]);
+    const holder: { s?: Session } = {};
+    const driver: LlmDriver = {
+      async *streamChat(req, opts) {
+        // The summary call is what reaches the cap (unpriced: a $0 cap).
+        if (inner.requests.length === 1) holder.s!.spendCapUsd = 0;
+        yield* inner.driver.streamChat(req, opts);
+      },
+    };
+    const session = new Session({ config: configWith({ bufferTokens: 100, contextLength: 1_000 }), driver, systemPrompt: SYS });
+    holder.s = session;
+    const rounds = () => (session as unknown as { toolRounds: number }).toolRounds;
+    await session.send("a huge message");
+    expect(inner.requests).toHaveLength(2); // the retry was not sent
+    expect(session.capReached).toBe(true);
+    expect(session.conversation.entries.some((e) => e.type === "compaction")).toBe(true);
+    expect(rounds()).toBe(0);
+    await session.setSpendCap(null);
+    expect(inner.requests).toHaveLength(3);
+    expect(session.conversation.entries.some((e) => e.type === "assistant" && e.text === "recovered answer")).toBe(true);
+    expect(rounds()).toBe(1);
+  });
+
   it("gives up cleanly (idle) when even the summary call over-windows", async () => {
     const { driver } = sequenceDriver([
       { throw: "maximum context length exceeded" }, // turn 1

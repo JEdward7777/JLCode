@@ -10,7 +10,7 @@ import { copySource, copyText } from "./clipboard";
 import { pathToLeaf, childrenOf, leafOf } from "./tree";
 import { needsViewResync } from "./session-state";
 import { fitModelLabel } from "./model-label";
-import { capBannerText, spendFigures, usd } from "./spend";
+import { capBannerText, capRaise, spendFigures, usd } from "./spend";
 import { ModelManager } from "./ModelManager";
 import { OPENROUTER_KEYS_URL } from "./model-manager";
 import {
@@ -1069,13 +1069,16 @@ export function App() {
     }
   }, [hushSpeech]);
 
+  /** Set `id`'s cap. `from` is the pane the click came from — a banner
+   *  raising an ancestor's cap (X-64b) — where its notice clears and any
+   *  error shows; the holder's pane may not be open. */
   const changeCap = useCallback(
-    async (id: string, next: number | null) => {
-      dispatch({ t: "patch", id, patch: { notice: null } });
+    async (id: string, next: number | null, from: string = id) => {
+      dispatch({ t: "patch", id: from, patch: { notice: null } });
       try {
         await apiSetCap(id, next);
       } catch (err) {
-        notify(id, (err as Error).message);
+        notify(from, (err as Error).message);
       }
     },
     [notify],
@@ -2136,7 +2139,7 @@ function ChatPane({
     d: { approve: boolean; editedArgs?: Record<string, unknown>; addRoot?: boolean | string; learned?: LearnAnswers },
   ) => void;
   onSubmitAnswer: (id: string, answers: AskAnswer[], asked: AskUserRequest) => void;
-  onChangeCap: (id: string, v: number | null) => void;
+  onChangeCap: (id: string, v: number | null, from?: string) => void;
   onStop: (id: string, scope: "hard" | "soft", opts?: { killProcesses?: boolean }) => void;
   onRetry: (id: string) => void;
   onKillTask: (id: string, taskId: string) => void;
@@ -2441,7 +2444,7 @@ function ChatPane({
             windowSource={slice.contextWindowSource}
           />
         )}
-        {slice.capReached && <CapBanner slice={slice} onRaise={(v) => onChangeCap(id, v)} />}
+        {slice.capReached && <CapBanner slice={slice} onRaise={(holderId, v) => onChangeCap(holderId, v, id)} />}
         {/* The thread's model config was deleted (X-56 Q2): never a silent
             substitute — say so, with the picker already open right here. */}
         {slice.modelMissing &&
@@ -3204,15 +3207,17 @@ function ContextMeter({
 
 /** Live spend in the corner (D-33, X-64): this thread's own and, when agents
  *  under it spent too, its total — each says what it covers on hover. Click to
- *  set / raise / clear the cap. Turns red on breach. */
+ *  set / raise / clear this thread's own cap (X-64b: it limits this thread and
+ *  every agent under it). A small marker says an ancestor's cap binds it too.
+ *  Red when parked on a cap, or when its own cap is reached. */
 function SpendChip({
   slice,
   onSetCap,
 }: {
-  slice: Pick<SessionSlice, "spendUsd" | "belowUsd" | "agent" | "capUsd" | "capReached">;
+  slice: Pick<SessionSlice, "spendUsd" | "belowUsd" | "agent" | "capUsd" | "capReached" | "ancestorCaps">;
   onSetCap: (v: number | null) => void;
 }) {
-  const { capUsd, capReached } = slice;
+  const { capUsd } = slice;
   const f = spendFigures(slice);
   const [open, setOpen] = useState(false);
   const [draft, setDraft] = useState("");
@@ -3225,7 +3230,7 @@ function SpendChip({
   return (
     <div className="spend-wrap">
       <button
-        className={`spend ${capReached ? "breach" : ""}`}
+        className={`spend ${f.breach ? "breach" : ""}`}
         title="click to set a spend cap"
         onClick={() => setOpen((o) => !o)}
       >
@@ -3242,6 +3247,12 @@ function SpendChip({
           <span className="cap" title={f.capTitle}>
             {" "}
             / ${capUsd.toFixed(2)}
+          </span>
+        )}
+        {f.ancestorHint && (
+          <span className="ancestor-cap" title={f.ancestorHint} aria-label={f.ancestorHint}>
+            {" "}
+            ⤒
           </span>
         )}
       </button>
@@ -3574,28 +3585,29 @@ function StallCard({
   );
 }
 
-/** The cap stopped this thread: quotes the figure the cap was measured
- *  against (X-64) — in an agent tree, the tree's, not this thread's own. */
+/** A cap stopped this thread (X-64b): names which — its own, or an
+ *  ancestor's — and quotes that holder's total and cap. The raise buttons act
+ *  on that cap, wherever it was set, and say whose it is. */
 function CapBanner({
   slice,
   onRaise,
 }: {
-  slice: Pick<SessionSlice, "spendUsd" | "belowUsd" | "agent" | "capSpentUsd" | "capUsd">;
-  onRaise: (v: number) => void;
+  slice: Pick<SessionSlice, "id" | "spendUsd" | "belowUsd" | "agent" | "capHit" | "capUsd">;
+  onRaise: (holderSessionId: string, v: number) => void;
 }) {
-  const { capUsd } = slice;
+  const raise = capRaise(slice);
   return (
     <div className="card cap-banner">
       <div className="fence-note">
         ⚠ {capBannerText(slice)} The agent stopped before the next model call; nothing was killed.
       </div>
       <div className="actions">
-        {capUsd !== null && (
+        {raise && (
           <>
-            <button className="primary" onClick={() => onRaise(capUsd * 2)}>
-              Double the cap (${(capUsd * 2).toFixed(2)})
+            <button className="primary" onClick={() => onRaise(raise.sessionId, raise.capUsd * 2)}>
+              {raise.doubleLabel}
             </button>
-            <button onClick={() => onRaise(capUsd + 1)}>+ $1.00</button>
+            <button onClick={() => onRaise(raise.sessionId, raise.capUsd + 1)}>{raise.plusLabel}</button>
           </>
         )}
       </div>

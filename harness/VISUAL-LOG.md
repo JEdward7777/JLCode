@@ -2153,3 +2153,18 @@ covers their text.
   "this thread and its agents have spent $0.0241 / $0.02". Before this slice it quoted $0.0176 — under the cap.
 - `x64a-sub-cap.png` — agent-1 stopped by the same cap: chip `$0.0032 / $0.02`, banner "the whole agent tree has spent
   $0.0241 / $0.02". Honest until X-64b gives a sub-agent its own cap.
+
+## X-64b — nested spend caps · 2026-12-15 · ✅ looked good
+
+Peeked on 7821/9421 (fake driver) by the implementer over a tree root → agent-1, agent-2 → agent-3; reviewers peeked
+independently in R1 (7822/9422) and R4 (7824/9424). Hover text is covered by `test/web-spend.test.ts`.
+
+- `x64b-sub-own-cap.png` — a $0.01 cap on agent-2's pane: chip `$0.0088 · $0.0121 total / $0.01` in red, banner
+  "this thread's cap: this thread and its agents have spent $0.0121 of $0.01". The root kept running meanwhile.
+- `x64b-grandchild-bound-by-agent2.png` — agent-3, no cap of its own: chip `$0.0032 ⤒`, banner names "agent-2's cap",
+  buttons name agent-2.
+- `x64b-agent1-root-cap.png` — agent-1 stopped by root's $0.04 cap; banner names root, $0.0599 of $0.04.
+- `x64b-root-chip-red.png` — root's chip red at `$0.0326 · $0.0599 total / $0.04` though root itself is not parked.
+- `x64b-hint-chip.png` — the ⤒ ancestor-cap marker on a sub-agent's chip.
+- `x64b-r4-root-raised.png` — R4: "Double root's cap" clicked on agent-2's pane raised root's cap to $0.04; agent-2
+  resumed while agent-1 stayed parked on its own cap.

@@ -679,9 +679,12 @@ behind the per-case handling (truncation §23, approvals §6).
   §13), offering to raise the cap — same backstop family as the circuit breaker (§24). *Proposed
   default: a per-conversation limit plus an optional global/per-config cap — veto if you want
   only one.*
-- The cap is measured against the **agent tree's** spend, and the chip's "/ $cap" and the
-  cap-reached banner quote that measured figure, never a lower own figure (X-64a). *X-64b makes
-  caps nest: a cap on any pane limits that agent and its subtree.*
+- **Caps nest (X-64, D-117).** A cap belongs to the pane it was set on and limits that thread's
+  **total** (itself plus every agent under it). A thread is under its own cap and every ancestor's;
+  before each model call it stops at the first one it hits, and the banner names that cap (its own,
+  or an ancestor's by name) with the holder's figures. Raising from a pane an ancestor's cap holds
+  raises that ancestor's cap. A sub-agent's chip hints when an ancestor's cap applies, without its
+  figure. Caps are not persisted across a restart (H-43).
 
 ## 26. Activity & interruption control (D-34)
 

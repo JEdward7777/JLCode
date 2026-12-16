@@ -151,6 +151,33 @@ describe("the watchdog journals every step (H-37)", () => {
     expect(notes).toContainEqual(expect.stringMatching(/model answered "keep"/));
   });
 
+  it.skipIf(!posix)("over a spend cap it does not ask — it keeps the command and asks later (X-64b)", async () => {
+    let asks = 0;
+    const holder: { s?: Session } = {};
+    const inner = driverFor("sleep 30", async function* () {
+      asks++;
+      yield* toolCall("decide_kill", { action: "kill" });
+    });
+    const driver: LlmDriver = {
+      async *streamChat(req, opts) {
+        // The turn's own call is made; then the cap is reached.
+        if (!lastContent(req).includes("[watchdog]") && req.messages.at(-1)?.role !== "tool") holder.s!.spendCapUsd = 0;
+        yield* inner.streamChat(req, opts);
+      },
+    };
+    const { session, notes } = makeSession(driver, 40);
+    holder.s = session;
+    session.onEvent((e: SessionEvent) => {
+      // A person raises the cap once the watchdog has declined to ask.
+      if (e.type === "debug" && e.record.kind === "note" && e.record.message.includes("a spend cap binds")) session.spendCapUsd = undefined;
+    });
+    await session.send("go");
+    expect(notes[1]).toMatch(/fired for task_[0-9a-f]+ after ~\d+ min, but a spend cap binds \(this thread's\); not asked — keeping it\.$/);
+    expect(notes.filter((n) => n.includes("armed for"))).toHaveLength(2);
+    expect(asks).toBe(1); // asked only once the cap was lifted
+    expect(notes.at(-1)).toMatch(/model answered "kill"/);
+  });
+
   it.skipIf(!posix)("a hung question leaves 'asking' as the last note — the signature of a pending call", async () => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));

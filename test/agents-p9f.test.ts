@@ -836,7 +836,7 @@ describe("two prices: own and total (X-64)", () => {
     const state = await post(app, `/session/${a2.id}/cap`, { capUsd: null });
     expect(state.json.totalSpendUsd).toBeCloseTo(a2.totalSpendUsd, 12);
     expect(state.json.subtree.spendUsd).toBeCloseTo(a6.spendUsd, 12);
-    // The cap still measures the whole tree today (X-64b nests it).
+    // `treeSpendUsd` stays the whole tree's, for readers that want it.
     expect(state.json.treeSpendUsd).toBeCloseTo(root.totalSpendUsd, 12);
   });
 
@@ -873,6 +873,245 @@ describe("two prices: own and total (X-64)", () => {
     expect(quoted).toHaveLength(1);
     expect(quoted[0]).toBeCloseTo(root.treeSpendUsd, 12); // the tree's is what stopped it
     expect(quoted[0]).toBeGreaterThanOrEqual(0.4);
+  });
+});
+
+describe("nested caps (X-64b)", () => {
+  beforeEach(() => seed());
+
+  const priced = (t: Craft, agent: string, costUsd: number) =>
+    t.entry(agent, { type: "assistant", parent: null, text: "x", finishReason: "stop", usage: { promptTokens: 1, completionTokens: 1, costUsd } });
+
+  /** The crafted tree, priced: agent-1 $0.125, agent-2 nothing of its own
+   *  but agent-6 under it $0.25, agent-3 nothing, agent-4 (closed) $0.50. */
+  async function pricedTree() {
+    const t = craftTree();
+    priced(t, "a4", 0.5);
+    priced(t, "a6", 0.25);
+    priced(t, "a1", 0.125);
+    t.write();
+    const server = makeServer();
+    const opened = await post(server.app, "/conversation/cv_boot/open");
+    return { ...server, root: server.manager.get(opened.json.sessionId)! };
+  }
+
+  async function state(app: Server["app"], id: string) {
+    const res = await app.request(`/session/${id}/state`);
+    return (await res.json()) as Record<string, any>;
+  }
+
+  /** Send `text` to `s`; true when it reached the model. */
+  async function talk(server: Server, s: Session, text = "hello"): Promise<boolean> {
+    const n = requests.length;
+    await post(server.app, "/chat", { sessionId: s.id, text });
+    await server.agents.idle();
+    await until(server.manager, () => s.status === "idle");
+    return requests.length > n;
+  }
+
+  it("a cap on a sub-agent stops it and its descendants, never a sibling or the root", async () => {
+    const server = await pricedTree();
+    const { app, manager, root } = server;
+    const a2 = named(manager, "agent-2")!;
+    const a6 = named(manager, "agent-6")!;
+    const a3 = named(manager, "agent-3")!;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 0.2 }); // its total is $0.25
+    // Never copied: only agent-2 holds it.
+    expect(a2.spendCapUsd).toBe(0.2);
+    expect([root, a6, a3].map((s) => s.spendCapUsd)).toEqual([undefined, undefined, undefined]);
+    expect(await talk(server, a6)).toBe(false);
+    expect(a6.capReached).toBe(true);
+    expect(a6.capHit).toMatchObject({ holder: "agent-2", holderSessionId: a2.id, own: false, capUsd: 0.2 });
+    expect(a6.capHit!.spendUsd).toBeCloseTo(a2.totalSpendUsd, 12);
+    expect(await talk(server, a2)).toBe(false);
+    expect(a2.capHit).toMatchObject({ holder: "agent-2", own: true });
+    expect(await talk(server, a3)).toBe(true);
+    expect(await talk(server, root)).toBe(true);
+    expect([a3.capReached, root.capReached]).toEqual([false, false]);
+  });
+
+  it("an ancestor's cap stops a descendant whose own cap is higher, or absent", async () => {
+    const server = await pricedTree();
+    const { app, manager, root } = server;
+    const a2 = named(manager, "agent-2")!;
+    const a6 = named(manager, "agent-6")!;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 100 });
+    await post(app, `/session/${root.id}/cap`, { capUsd: 0.4 }); // the root's total is ~$0.875
+    const events: unknown[] = [];
+    a6.onEvent((e) => e.type === "cap-reached" && events.push(e));
+    expect(await talk(server, a6)).toBe(false);
+    expect(await talk(server, a2)).toBe(false);
+    expect(a2.capHit).toMatchObject({ holder: "root", holderSessionId: root.id, own: false, capUsd: 0.4 });
+    // The event and a reloaded state frame name the same cap, with the root's figures.
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ type: "cap-reached", holder: "root", holderSessionId: root.id, own: false, capUsd: 0.4 });
+    expect((events[0] as { spendUsd: number }).spendUsd).toBeCloseTo(root.totalSpendUsd, 12);
+    const st = await state(app, a6.id);
+    expect(st.capReached).toBe(true);
+    expect(st.capHit).toMatchObject({ holder: "root", holderSessionId: root.id, own: false, capUsd: 0.4 });
+    expect(st.spendCapUsd).toBeNull(); // its own: none
+    expect(st.ancestorCaps).toEqual(["agent-2", "root"]);
+    // `list_agents` names which cap holds it.
+    expect(server.agents.listAgents(a2, false)).toMatch(/agent-6 — .* — paused at the spend cap on the root thread/);
+  });
+
+  it("raising a sub-agent's cap resumes its subtree — but not one the root's cap still holds", async () => {
+    const server = await pricedTree();
+    const { app, manager, root } = server;
+    const a2 = named(manager, "agent-2")!;
+    const a6 = named(manager, "agent-6")!;
+    const a3 = named(manager, "agent-3")!;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 0.2 });
+    expect(await talk(server, a6)).toBe(false);
+    expect(await talk(server, a2)).toBe(false);
+    const released: string[] = [];
+    a6.onEvent((e) => e.type === "cap-released" && released.push(e.type));
+    let n = requests.length;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 100 });
+    await server.agents.idle();
+    await until(manager, () => a2.status === "idle" && a6.status === "idle");
+    expect([a2.capReached, a6.capReached]).toEqual([false, false]);
+    // Each resumed into its parked turn (and their notices then wake parents).
+    expect(requests.length).toBeGreaterThanOrEqual(n + 2);
+    expect([a2, a6].every((x) => x.conversation.entries.at(-1)?.type === "assistant")).toBe(true);
+    expect(released).toEqual(["cap-released"]);
+
+    // Now the root's cap binds too: agent-2's own is nearer, so it names that,
+    // and raising it leaves both parked — the banner moving to the root's.
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 0.2 });
+    await post(app, `/session/${root.id}/cap`, { capUsd: 0.5 });
+    expect(await talk(server, a6)).toBe(false);
+    expect(await talk(server, a3)).toBe(false); // the root's cap reaches every branch
+    expect(a6.capHit).toMatchObject({ holder: "agent-2" });
+    const named6: unknown[] = [];
+    a6.onEvent((e) => e.type === "cap-reached" && named6.push(e.holder));
+    n = requests.length;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 100 });
+    await server.agents.idle();
+    expect(requests.length).toBe(n);
+    expect(a6.capReached).toBe(true);
+    expect(a6.capHit).toMatchObject({ holder: "root", own: false });
+    expect(named6).toEqual(["root"]);
+    // Clearing the root's cap frees everyone it held.
+    await post(app, `/session/${root.id}/cap`, { capUsd: null });
+    await server.agents.idle();
+    await until(manager, () => a6.status === "idle" && a3.status === "idle");
+    expect([a6.capReached, a3.capReached]).toEqual([false, false]);
+    expect(requests.length).toBeGreaterThanOrEqual(n + 2);
+  });
+
+  it("raising a pane's own cap re-announces the park when an ancestor's still holds it", async () => {
+    const server = await pricedTree();
+    const { app, manager, root } = server;
+    const a2 = named(manager, "agent-2")!;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 0.2 });
+    await post(app, `/session/${root.id}/cap`, { capUsd: 0.5 });
+    expect(await talk(server, a2)).toBe(false);
+    expect(a2.capHit).toMatchObject({ own: true });
+    const seen: string[] = [];
+    a2.onEvent((e) => seen.push(e.type === "cap-reached" ? `cap-reached:${e.holder}` : e.type));
+    const res = await post(app, `/session/${a2.id}/cap`, { capUsd: 100 });
+    // The `cap` event reads as a release on the client; the park is named again at once.
+    expect(seen.filter((t) => t.startsWith("cap"))).toEqual(["cap", "cap-reached:root"]);
+    expect(res.json.capHit).toMatchObject({ holder: "root", own: false });
+    expect(manager.get(a2.id)!.capReached).toBe(true);
+  });
+
+  it("a descendant an ancestor's raise frees under a fault shows no stale banner, and recovery resumes it", async () => {
+    const server = await pricedTree();
+    const { app, manager, root } = server;
+    const a6 = named(manager, "agent-6")!;
+    await post(app, `/session/${root.id}/cap`, { capUsd: 0.4 });
+    expect(await talk(server, a6)).toBe(false);
+    a6.raisePersistenceFault({ filePath: "x.jsonl", message: "ENOSPC", pending: 1 });
+    const seen: string[] = [];
+    a6.onEvent((e) => e.type.startsWith("cap") && seen.push(e.type));
+    const n = requests.length;
+    await post(app, `/session/${root.id}/cap`, { capUsd: 100 });
+    await server.agents.idle();
+    expect(seen).toEqual(["cap-released"]);
+    expect(requests.length).toBe(n); // nothing resumes under the fault
+    expect(a6.capReached).toBe(true);
+    const st = await state(app, a6.id);
+    expect(st.capHit).toBeNull(); // a reload shows no banner either
+    expect(await a6.retryPersistence(async () => {})).toBe(true);
+    await a6.recovered;
+    await server.agents.idle();
+    await until(manager, () => a6.status === "idle");
+    expect(a6.capReached).toBe(false);
+    expect(requests.length).toBeGreaterThan(n);
+  });
+
+  it("a new spawn carries no cap of its own, but is hinted at and bound by its ancestor's", async () => {
+    const server = makeServer();
+    const { app, manager, agents } = server;
+    const first = await post(app, "/chat", { text: "hi" });
+    const root = manager.get(first.json.sessionId)!;
+    await post(app, `/session/${root.id}/cap`, { capUsd: 100 });
+    const hints: unknown[] = [];
+    manager.subscribe((f) => {
+      if (f.kind === "event" && f.event.type === "ancestor-caps") hints.push(f.event.holders);
+    });
+    await post(app, "/chat", { sessionId: root.id, text: "spawn: say hi" });
+    await agents.idle();
+    await until(manager, () => manager.list().length === 2 && manager.list().every((s) => s.status === "idle"));
+    const a1 = named(manager, "agent-1")!;
+    expect(a1.spendCapUsd).toBeUndefined();
+    expect(a1.ancestorCaps).toEqual(["root"]);
+    expect(hints).toContainEqual(["root"]);
+    // The root's cap, lowered under the tree's spend, binds it.
+    await post(app, `/session/${root.id}/cap`, { capUsd: root.totalSpendUsd });
+    expect(await talk(server, a1)).toBe(false);
+    expect(a1.capHit).toMatchObject({ holder: "root", own: false });
+    // Clearing the root's cap takes the hint away too.
+    await post(app, `/session/${root.id}/cap`, { capUsd: null });
+    expect(hints.at(-1)).toEqual([]);
+  });
+
+  it("an agent's cap survives a close and a reopen, so closing never sheds it", async () => {
+    const server = await pricedTree();
+    const { app, manager, agents, root } = server;
+    const a2 = named(manager, "agent-2")!;
+    const agentId = a2.conversation.id.split("~")[1]!;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 0.2 });
+    agents.closeChild(root, "agent-2"); // what an agent's close_agent does
+    expect(named(manager, "agent-2")).toBeUndefined();
+    await post(app, `/session/${root.id}/agent/${agentId}/reopen`);
+    const back = named(manager, "agent-2")!;
+    expect(back).not.toBe(a2);
+    expect(back.spendCapUsd).toBe(0.2);
+    expect(named(manager, "agent-6")!.ancestorCaps).toEqual(["agent-2"]);
+    expect(await talk(server, named(manager, "agent-6")!)).toBe(false);
+  });
+
+  it("caps live in memory, for agents as for the root: a restart starts every thread uncapped", async () => {
+    const server = await pricedTree();
+    const { app, manager, root } = server;
+    const a2 = named(manager, "agent-2")!;
+    await post(app, `/session/${a2.id}/cap`, { capUsd: 0.2 });
+    await post(app, `/session/${root.id}/cap`, { capUsd: 0.5 });
+    await server.agents.idle();
+    const again = makeServer();
+    const opened = await post(again.app, "/conversation/cv_boot/open");
+    const root2 = again.manager.get(opened.json.sessionId)!;
+    expect(again.manager.list().length).toBeGreaterThan(1);
+    expect(again.manager.list().every((s) => s.spendCapUsd === undefined)).toBe(true);
+    expect(root2.capHit).toBeNull();
+  });
+
+  it("an old tree whose records carry the root's cap loads without N copies of it", async () => {
+    // No release ever wrote a cap to disk — X-64a copied the root's in memory
+    // only — so a field like this could only come from a hand edit. Ignored.
+    const t = craftTree();
+    for (const l of t.lines) if ((l as { kind?: string }).kind === "agent" || (l as { kind?: string }).kind === "header") Object.assign(l, { spendCapUsd: 0.01 });
+    t.write();
+    const server = makeServer();
+    const opened = await post(server.app, "/conversation/cv_boot/open");
+    const list = server.manager.list();
+    expect(list.length).toBeGreaterThan(1);
+    expect(list.every((s) => s.spendCapUsd === undefined)).toBe(true);
+    expect(await talk(server, named(server.manager, "agent-3")!)).toBe(true);
+    expect(server.manager.get(opened.json.sessionId)!.ancestorCaps).toEqual([]);
   });
 });
 
