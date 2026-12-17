@@ -109,9 +109,15 @@ export interface SharedFile {
   path: string;
   /** Resolved absolute path at mint time. */
   resolved: string;
-  /** The fence this was validated against, re-checked on every fetch: a URL
-   *  minted in one session must not outlive the workspace that authorized it. */
-  fenceRoot: string;
+  /** The real path (symlinks resolved) the mint authorized. A fetch serves the
+   *  file only while `resolved` still leads here: the mint is the permission
+   *  decision, and this only keeps a later symlink swap from redirecting it.
+   *  Absent on records written before 2026-12-17 (see `stillAuthorized`). */
+  real?: string;
+  /** Legacy: the primary workspace at mint time, which older fetches re-fenced
+   *  against — wrongly refusing every file let in by an extra root or an
+   *  allow-once approval. Read only for records that predate `real`. */
+  fenceRoot?: string;
   /** What the *bytes* said it was (D-78b), not what the extension claimed. */
   mime: string;
   bytes: number;

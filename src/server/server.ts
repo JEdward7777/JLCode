@@ -19,7 +19,7 @@ import type { AskUserAnswer, LearnAnswers, SessionEvent } from "../session/types
 import type { McpServerStatus } from "../mcp/client.js";
 import type { Conversation, Entry } from "../conversation/types.js";
 import { base64Bytes, classifyFile } from "../tools/media.js";
-import { textMimeFor } from "../tools/file-url.js";
+import { stillAuthorized, textMimeFor } from "../tools/file-url.js";
 import { agentConversationId, normalizeWorkingDir, splitConversationId, type ConversationStore } from "../persist/conversation-store.js";
 import { governingSwitch } from "../conversation/tree.js";
 import { NO_MODEL_CONFIG_ID, groupConfigsByKey, keyFingerprint, placeholderConfig } from "../config/operations.js";
@@ -1365,18 +1365,17 @@ export function createServer(deps: ServerDeps): {
     const file = entry && entry.type === "tool" ? entry.files?.[index] : undefined;
     if (!file || file.token !== token) return c.json({ error: "no such file" }, 404);
 
-    // **Re-fence.** The mint happened in a session that may be long gone; a URL
-    // must not outlive the workspace that authorized it, and a symlink swapped
-    // in afterwards must not carry it outside either — hence realpath now, not
-    // the string recorded then.
+    // **Same file, not a second fence.** The mint was the permission decision
+    // (D-83 amended 2026-12-17); here we only make sure the path still leads to
+    // the file it was minted for — realpath now, so a symlink swapped in
+    // afterwards cannot redirect the URL.
     let real: string;
     try {
       real = fs.realpathSync(file.resolved);
     } catch {
       return c.json({ error: "file is gone" }, 404);
     }
-    const root = file.fenceRoot;
-    if (real !== root && !real.startsWith(root + path.sep)) return c.json({ error: "outside the workspace" }, 404);
+    if (!stillAuthorized(file, real)) return c.json({ error: "no longer the file that was shared" }, 404);
 
     let stat: fs.Stats;
     try {

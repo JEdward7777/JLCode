@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import fs from "node:fs";
 import { Sandbox } from "../src/tools/sandbox";
-import { fileUrlTool, MAX_SHARE_BYTES, textMimeFor } from "../src/tools/file-url";
+import { fileUrlTool, MAX_SHARE_BYTES, stillAuthorized, textMimeFor } from "../src/tools/file-url";
 import type { ToolContext } from "../src/tools/types";
 
 // A one-pixel PNG: enough of a signature for `file-type` to name it, which is
@@ -52,11 +52,12 @@ describe("file_url", () => {
     expect(res.content).toContain(`/conversation/cv_test123/file/${png!.token}/1`);
   });
 
-  it("records the fence it was validated against, and the bytes it saw", async () => {
+  it("records the real file it authorized, and the bytes it saw", async () => {
     fs.writeFileSync(path.join(root, "a.txt"), "hello");
     const file = (await run({ paths: ["a.txt"] })).files![0]!;
 
-    expect(file.fenceRoot).toBe(new Sandbox([root]).primary);
+    expect(file.real).toBe(path.join(new Sandbox([root]).primary, "a.txt"));
+    expect(file.fenceRoot).toBeUndefined();
     expect(file.resolved).toBe(path.join(root, "a.txt"));
     expect(file.bytes).toBe(5);
     expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
@@ -147,5 +148,24 @@ describe("file_url", () => {
     expect(tool.kind).toBe("read");
     expect(tool.mutates).toBe(false);
     expect(tool.pathArgs).toEqual(["paths"]);
+  });
+});
+
+describe("stillAuthorized", () => {
+  const base = { token: "fu_x", path: "r.md", mime: "text/markdown", bytes: 1, sha256: "0" };
+
+  it("serves the same real file and nothing else", () => {
+    const f = { ...base, resolved: "/tmp/w/r.md", real: "/tmp/w/r.md" };
+    expect(stillAuthorized(f, "/tmp/w/r.md")).toBe(true);
+    expect(stillAuthorized(f, "/home/me/.ssh/id_rsa")).toBe(false);
+  });
+
+  // cv_16ee0aa92b15: a report in /tmp, approved out of fence, recorded against
+  // the primary root — every click said "outside the workspace".
+  it("honors a legacy record for a file outside its old fenceRoot", () => {
+    const f = { ...base, resolved: "/tmp/spot/report.md", fenceRoot: "/home/me/proj" };
+    expect(stillAuthorized(f, "/tmp/spot/report.md")).toBe(true);
+    expect(stillAuthorized(f, "/home/me/proj/x.md")).toBe(true);
+    expect(stillAuthorized(f, "/etc/passwd")).toBe(false);
   });
 });

@@ -71,7 +71,7 @@ afterEach(async () => {
   for (const dir of [root, storeDir]) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function makeApp(paths: string[]) {
+function makeApp(paths: string[], extraRoots: string[] = []) {
   return createServer({
     resolveConfig: () => config,
     store,
@@ -81,7 +81,7 @@ function makeApp(paths: string[]) {
         config: c,
         driver: shareThenAnswer(paths),
         tools: new ToolRegistry(defaultTools()),
-        sandbox: new Sandbox([root]),
+        sandbox: new Sandbox([root, ...extraRoots]),
         gate: new ModeApprovalGate("code", "full-auto"),
         conversation,
       }),
@@ -90,8 +90,8 @@ function makeApp(paths: string[]) {
 }
 
 /** Drive one `file_url` turn; hand back the app and the URLs it minted. */
-async function share(paths: string[]) {
-  const app = makeApp(paths);
+async function share(paths: string[], extraRoots: string[] = []) {
+  const app = makeApp(paths, extraRoots);
   const chat = await app.request("/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -190,7 +190,7 @@ describe("file_url route", () => {
       expect((await app.request(urls[0]!)).status).toBe(200);
 
       // Swap the shared path for a symlink pointing outside. The URL is still
-      // valid; the target is not, and the recorded fenceRoot is what says so.
+      // valid; it no longer leads to the file the mint authorized.
       fs.rmSync(path.join(root, "notes.md"));
       fs.symlinkSync(path.join(outside, "secret.txt"), path.join(root, "notes.md"));
 
@@ -199,6 +199,23 @@ describe("file_url route", () => {
       expect(await res.text()).not.toContain("hunter2");
     } finally {
       fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  // The mint is the permission decision: a file let in by anything but the
+  // primary root (an added root here; an allow-once approval in the wild) used
+  // to mint fine and then 404 "outside the workspace" on every click.
+  it("serves a file the fence allowed outside the primary workspace", async () => {
+    const extra = fs.mkdtempSync(path.join(os.tmpdir(), "jlcode-fur-extra-"));
+    fs.writeFileSync(path.join(extra, "report.md"), "# spot check\n");
+    try {
+      const { app, urls } = await share([path.join(extra, "report.md")], [extra]);
+      expect(urls).toHaveLength(1);
+      const res = await app.request(urls[0]!);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("# spot check");
+    } finally {
+      fs.rmSync(extra, { recursive: true, force: true });
     }
   });
 });

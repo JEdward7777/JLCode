@@ -49,6 +49,27 @@ export function textMimeFor(filePath: string): string {
   return MARKDOWN_EXTS.has(path.extname(filePath).toLowerCase()) ? "text/markdown" : "text/plain";
 }
 
+/**
+ * May a fetch serve `file`, whose `resolved` path now realpaths to `realNow`?
+ *
+ * **The mint is the permission decision** (Joshua's call, 2026-12-17). The
+ * fence said yes once — through the primary workspace, an added root or an
+ * allow-once approval — and a second fence check at fetch time can only repeat
+ * that judgment with less information: it used to refuse every file let in by
+ * anything but the primary root. What still matters is that the URL reaches
+ * the *same* file it was minted for, so a symlink swapped in afterwards cannot
+ * point it somewhere else.
+ *
+ * Records from before `real` existed fall back to: the path was never a
+ * redirect (`realNow === resolved`), or it still lies under the old fenceRoot.
+ */
+export function stillAuthorized(file: SharedFile, realNow: string): boolean {
+  if (file.real !== undefined) return realNow === file.real;
+  if (realNow === file.resolved) return true;
+  const root = file.fenceRoot;
+  return root !== undefined && (realNow === root || realNow.startsWith(root + path.sep));
+}
+
 function sha256(file: string): string {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 }
@@ -97,7 +118,7 @@ async function describe(
       token,
       path: input,
       resolved: r.path,
-      fenceRoot: ctx.sandbox.primary,
+      real: fs.realpathSync(r.path),
       mime,
       bytes: stat.size,
       sha256: sha256(r.path),
