@@ -3078,6 +3078,37 @@ Joshua, 2026-12-03: *"go ahead with X-50(1) with the ratchet"*. Spec: the X-50 r
    **Peek** in a real browser: a history click updates the bar; pasting that URL into a fresh tab opens the peek;
    sending from it goes live; a bogus id shows the notice. VISUAL-LOG entry.
 
+## X-69 — waiting on output, from a background process or a file (run as the ratchet, three slices)
+
+Joshua, 2026-12-17: *"Build it with the ratchet."* Split confirmed by Joshua (a/b/c below). **Spec:** DECISIONS
+"X-69 — waiting on output, for processes and files: settled design (2026-12-17)", the X-69 backlog row, and the
+D-104…D-109 rules it refines (process reads, footers, notices). **Baseline:** `npm run build && npm test` → 1628 green
+(2026-12-17). **Next free ids:** D-118, X-70, H-44. **Stop point:** all three slices committed and pushed. No paid tier:
+Tier-0 + a peek for (c).
+
+### X-69a — waits on a background process (Tier-0)
+`read_file(process:)` gains `wait` (seconds or `"forever"`, no cap), `until`, `iuntil`. Every end cause in the design's
+table that applies to processes (match, new output, process ended, timed out, inbound message — named in the result —
+and Stop), the start-point defaults (bare wait = after the current end; a pattern = from line 1; a negative offset
+resolved once), a pattern without `wait` = `wait: 0`, per-line matching on ANSI-stripped text including the partial
+line, the window ending at the match (`limit` = lines ending at it; head dropped over budget), the burst settle, the
+no-match footer (never the whole log), a wait that saw its process end replacing that process's completion notice, the
+skipped-lines note per process and stream, every refusal in the design's table, and the tool description. Includes
+the plumbing a tool needs to be interrupted by Stop and by an inbound message (there is none today: `ToolContext` has
+no signal). `path:` waits are refused in this slice with a clear "not yet" error that (b) removes.
+
+### X-69b — waits on a file being appended to (Tier-0)
+The design's *Files* section: waits on `path:`, waiting for a file to appear (fence re-checked when it does),
+truncation / replacement (inode, shrink, end fingerprint) / deletion ending the wait, binary refused at start and on
+appearance, the complete-lines rule in wait mode with unchanged non-wait reads, streaming reads sharing
+`process-read.ts`'s scan (remembering the last byte position), `stream` with `path` refused, and the skipped-lines
+note for files once waited on. Reuses (a)'s interrupt plumbing and result wording.
+
+### X-69c — the pane shows an active wait (UI, Tier-0 + peek)
+While a wait lasts, the pane's status line says what is being waited on, the pattern and for how long ("waiting on p3
+for /listening on/i · 2m", "waiting on logs/app.log for new lines · 40s", "waiting for report.json to appear · 12s").
+Uncluttered: the status line, not a new panel. Peek in a real browser; VISUAL-LOG entry.
+
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
 - **H-43 — spend caps do not survive a restart.** Found 2026-12-15 by the X-64b implementer; **OPEN, pre-existing.** No cap is ever written: not the root's, not (since X-64b, D-117) a sub-agent's. A server restart, or a root closing into history, leaves every thread uncapped, and nothing tells the person. With per-agent caps there are more of them to lose. Fix: persist each thread's own cap with its conversation (or the tree file for agents), restore it on load; at minimum, say on the reopened pane that its cap was dropped.
