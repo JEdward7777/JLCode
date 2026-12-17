@@ -320,7 +320,7 @@ Spec references point at [`SPEC.md`](SPEC.md).
 | X-66 ✅ **DONE 2026-12-03 (X-66a, D-114)** — open/closed mark per root in `index.jsonl`; `serve` reopens this folder's open roots at rest. | **Live threads survive a server restart or crash (requested 2026-12-03 by Joshua).** Today the "live" list is just the sessions in server memory, so a restart empties it and every thread has to be fished back out of history. Joshua: **unless a thread was closed (x'd), it is still listed under live after a restart.** Nothing auto-starts on boot (P9f/D-96 stands). Threads come back at rest, and Wake resumes whatever was cut off (see X-64's note on Wake). **Most of it exists:** `POST /conversation/:id/open` (`materialize`, P9f) already brings a root back live with its open sub-agents, at rest. Sub-agents already persist a closed flag. **What's missing:** (1) **a persisted open/closed mark on root threads**, written when a thread is opened or x'd, not at shutdown, so it survives a crash; (2) **at boot, reopen every root not marked closed**, and its open sub-agents come with it. **Complications, all small:** (a) **migration**: old conversations carry no mark and must count as *closed*, or every thread ever run reappears at once; (b) **which roots**: `serve` is started in one folder, so probably only roots whose workspace is that folder, or all of them; (c) **boot cost**: loading every tree up front versus listing them and loading each on first focus (the client already loads trees lazily); (d) **a thread that no longer loads** (deleted file, missing model config, D-111) must not block boot; it shows as faulted or drops back to history. **Joshua's answers (2026-12-03):** (b) **only the threads of the folder `serve` was started in**. (c) **lazy load is fine**, but careful: Joshua has seen clicking a history item and then sending to it bounce the pane into an invalid state until the thread is found again under live. That is X-50(2)'s symptom, fixed 2026-09-15 (D-85a, `promotePeek` waits for the session's descriptor). If it still happens, it is a regression or a second path, so build X-66's lazy load to the same rule (never focus a session whose descriptor has not landed) and peek it in a real browser after a restart. (d) **fail safe**: a thread that won't load never blocks boot. **Sub-agents belong to their parent**: x-ing a root takes its whole subtree out of live with it, and reopening the root brings back its open agents. Keeping an agent alive without its parent would need some deliberate "leave the nest and become your own thread" action, which doesn't exist and isn't part of this. |
 | X-67 | **Wake in the top bar, beside Stop (split from X-64's open questions, 2026-12-15).** Wake today lives only on the rail card (P9f). Joshua chose to keep X-64 about spend and file this separately. Open: what it shows when nothing under the pane owes a wake, and whether it joins Stop's dropdown instead of a separate button. |
 | X-68 | **Async questions: ask, and keep working (requested 2026-12-15 by Joshua).** **Joshua's design:** the `ask` tool (D-18, D-72; the same card and fields) gains an async flag, named like `run_command`'s **`background: true`** so the model already knows the idiom. An async ask **does not pause the turn**: the card appears in the UI, the tool returns at once ("asked; the answer will arrive as a message"), and the agent carries on until it finishes or stops for some other reason. The person answers whenever they like, typing or picking an option. The answer is **queued** like a mid-turn message, landing before the next model call, or, if the agent is already at rest, **delivered directly** and starts a turn. The tool description must tell the model it can do this: **ask early and keep going**, so it neither forgets to ask nor stalls when the person is away. **Joshua's answers, 2026-12-15:** (a) **The answer arrives with metadata, not as bare text**, the way a queued message from a sub-agent carries its sender. It quotes the question it answers and says how many turns ago it was asked. (b) **Open cards fill the viewport vertically and scroll.** Answer any one first. Tabs were the alternative; scrolling is simpler. (c) **Withdraw: skip for now.** Do it only if a clean, logical place for it turns up, to avoid command entropy. (d) **Async works when `ask` targets the parent agent too.** Nothing is disabled just because `send_message` exists. (e) **Blocking stays, and it is the default.** A model that asked and found itself carrying on with no answer would be confused, so async is opt-in. Cards stack downward: a blocking one sits at the very bottom, and an async answer given meanwhile queues after it like a typed message (with its metadata). (f) **Yes: a blip, and a visible "question waiting" mark.** (g) **Yes: an async answer is human input, so it resets the round budget (D-79).** **Still open:** whether an unanswered async card survives a restart (X-66) and a compaction. |
-| X-69 | **Waiting on a background process's output, and a guard against skipped lines (feedback from an agent driving JLCode, triaged 2026-12-17 with Joshua).** Two complaints: (1) the only way to know a process has printed something is to poll `read_file(process:)`, and every empty poll is a full model call; the only event D-104 gives is the completion notice at exit. (2) Following output takes bookkeeping, and a negative `offset` (used as "the latest") can miss lines written between reads. **Joshua's design:** (a) **`read_file(process:)` gains `wait`**: no new tool, so D-104's "read it like a file" holds. It returns at the first of: a complete line at or after `offset` (or an `until` match), the process ending, the wait running out, Stop, or an inbound message. The result is the ordinary window and footer plus why it returned ("matched at line 57", "timed out after 60s with no new lines", "process ended", "interrupted: a message arrived from <sender>"). Waiting for new output without `until` requires `offset`; the previous footer's continuation offset is the natural value. (b) **No cap, and `wait: "forever"` is allowed.** The agent may already stop and do nothing; waiting indefinitely on output is the better version of that. Stop still interrupts, and no watchdog is involved. (c) **An inbound message ends the wait, and the result says so** (sub-agent message, another process's notice, a queued human message, an async answer from X-68); the message itself still arrives at the next model call (D-52). (d) **`until` is a regular expression**, so a set of strings is one alternation (`"error|FAILED|panic"`). It searches **from `offset`, including lines already written**, so `offset: 1, until: …` scans the whole output so far for an error and then keeps watching. While running it also tests the **partial line** (a `read -p` prompt has no `\n` yet), so an interactive driver can wait for a prompt. **On a match the window ends at the matching line**; if offset-to-match exceeds the char budget, the head is dropped and the footer says so. The continuation offset is match+1, so waiting again finds the next match. (e) **Skipped-lines note:** the registry remembers, per process and stream, the last line a read showed; a negative-offset read whose window starts past that says "[lines a–b since your last read were not shown]". No hidden cursor mode: the footer's offset stays the cursor. (f) **The tool description says to follow output with the footer's offset, not a negative one, and to wait rather than poll.** **Joshua, 2026-12-17:** (g) **Two parameters, `until` and `iuntil`, after grep's `-i`.** `until` is case-sensitive and `iuntil` is case-insensitive, both JS `RegExp`. Given together, either one matching ends the wait. (h) **The pane shows the wait**, as long as it stays uncluttered: which process, the pattern, and how long so far (e.g. "waiting on p3 for /listening on/i · 2m"). It is the pane's status while the wait lasts, not a new panel. | Polling costs a whole model call per look, and the most common background job (start a server, continue when it is ready) is a polling loop today. `run_command("sleep N")` or a hand-rolled `tail -f … \| grep -m1` are the workarounds | D-104, D-107, D-52, D-88, X-68 |
+| X-69 | **Waiting on output, from a background process or a file being appended to (feedback from an agent driving JLCode, triaged 2026-12-17 with Joshua).** `read_file` gains `wait` (seconds or `"forever"`, no cap), `until` (regex) and `iuntil` (case-insensitive regex), for `process:` and `path:` alike. A wait returns on a match, new output, the process ending, the time running out, an inbound message (said so in the result) or Stop; files add truncation, replacement, deletion and "waits for the file to appear". Also a skipped-lines note for negative-offset reads, and the pane shows an active wait. **Full design, with every combination of options resolved or refused: "X-69 — waiting on output" below.** | Polling costs a whole model call per look; the commonest background job (start a server, continue when ready) is a polling loop today, and watching a log is the same need for files. Workarounds were `run_command("sleep N")` or a hand-rolled `tail -f … \| grep -m1` | D-104, D-107, D-52, D-88, X-68 |
 | X-01 | MCP client | Reuse KiloCode's `mcp_settings.json` snippet format so configs port over verbatim | SPEC §3, §9 |
 | X-02 | LLM-judged "auto" approval | A model call decides if a command is safe | SPEC §6 |
 | X-03 | Curses frontend | Core built transport-agnostic so it's additive | SPEC §3, §11 |
@@ -663,6 +663,171 @@ config governs** the tree, read live. Spawning or messaging past the cap is neve
 agent's turn waits in a **queued** state (own rail status) and starts as running agents go idle,
 FIFO. The root counts toward the cap. Joshua: "a lot of complication… but if it saves our butts,
 we will be thankful."
+
+### X-69 — waiting on output, for processes and files: settled design (2026-12-17)
+
+> Joshua + Claude, 2026-12-17, from an agent's feedback on driving background processes. Joshua's
+> calls are marked **(J)**; the rest is Claude's resolution of each permutation, accepted as the
+> plan unless Joshua overrides it. Joshua asked for every combination of options to do something
+> sensible or refuse with an error that names what was odd about the request.
+
+**Goal.** An agent can wait, without polling, for output to appear, either in a background process
+(D-104) or in a file that is being appended to (a log). Every empty poll today costs a whole model
+call, and the most common background job, "start a server, continue when it says it is ready", is a
+polling loop.
+
+#### The parameters (all on `read_file`, for `process:` and `path:` alike)
+
+- **`wait`** — seconds (a non-negative number, fractions allowed), or `"forever"` **(J)**. No cap
+  **(J)**: an agent may already stop and do nothing, and waiting forever on output is the better
+  version of that. Stop always interrupts.
+- **`until`** — a JS regular expression, case-sensitive. A set of strings is one alternation
+  (`"error|FAILED|panic"`) **(J)**.
+- **`iuntil`** — the same, case-insensitive, after grep's `-i` **(J)**. Given together with `until`,
+  either one matching ends the wait; the result names which.
+- `offset`, `limit`, `stream` keep their meanings, refined below for waits.
+
+#### What ends a wait, and what the result says
+
+The result is the ordinary window plus a footer that always states **why it returned**:
+
+| Cause | Footer says | Window shows |
+| --- | --- | --- |
+| `until`/`iuntil` matched | "matched /ready/i at line 57" | lines ending at the match (see *Matching*) |
+| new output (no pattern) | "new output" | the new lines, after a short settle (see *Bursts*) |
+| the process ended | "process ended (exited 1) — no match in lines 41–4,812" | any new lines; **footer only** when a pattern found nothing, never the whole log |
+| the wait ran out | "timed out after 60s — no new lines" / "no match in lines 41–60" | nothing, or the new lines (no pattern) |
+| an inbound message **(J)** | "interrupted: a message arrived from <sender>" | whatever new output there was |
+| Stop | (the turn ends; ordinary Stop handling) | — |
+| the file was truncated or replaced | "logs/app.log was truncated or replaced — line numbers restarted; continue with offset 1" | nothing |
+| the file was deleted | "logs/app.log was deleted while waiting" | nothing |
+
+Every footer still gives the continuation offset, so the next wait picks up exactly where this one
+stopped. An inbound message is a sub-agent's message, another process's completion notice, a queued
+human message, or an async answer (X-68); it arrives at the next model call as always (D-52).
+
+#### Where "new" starts — the defaults
+
+- **`wait` without a pattern, without `offset`:** waits for lines **after the end as it stood when
+  the call began**. The footer says so ("waited for lines after 4,812, the end when the wait
+  began"). This is the natural "tell me when something new appears" call, for a log the agent has
+  never read.
+- **A pattern without `offset`:** searches **from line 1**, existing lines included, then keeps
+  watching **(J)**: `until: "error"` scans the whole output so far for an error.
+- **An explicit `offset`** wins in both cases. A negative offset is converted to a line number
+  **once**, when the call begins, and does not move as output grows.
+- **A pattern without `wait`** is `wait: 0`: one check, no blocking (a one-shot search that returns
+  the window ending at the first match, or the no-match footer).
+- **`wait: 0` without a pattern** is allowed and behaves like an ordinary read with the wait footer.
+
+#### Matching
+
+- **Per line.** A pattern containing a newline can never match and is refused.
+- **Against the text with ANSI escape codes removed** (`strip-ansi`, D-45), because coloured output
+  splits words with escape codes (`\e[1mError\e[0m:`). What is shown is unchanged.
+- **The partial last line is tested too**, so an agent can wait for a prompt that has no newline yet
+  (`read -p "Name: "`). A match there is reported as "line 58 (still being written)".
+- **The window ends at the matching line.** `limit` means "this many lines ending at the match"
+  (`until: "error", limit: 20` = the error and 19 lines before it). Without `limit` it runs from the
+  start point to the match, and if that is over the char budget **the head is dropped** and the
+  footer says "lines 41–2,003 not shown". The continuation offset is match + 1, so waiting again
+  finds the next match.
+- A pattern that **matches an empty string** (`""`, `x*`) would match every line, so it is refused
+  with that explanation. An **invalid regex** is refused naming the parameter (`until` or `iuntil`)
+  and the regex error. `/…/i` slash syntax is not parsed; the text is the pattern (the description
+  points at `iuntil`).
+
+#### Bursts
+
+Without a pattern, a wait would otherwise return on the first line of a burst and show 1 line of the
+200 printed in the same instant. After the first new line it waits until output pauses briefly (a
+fraction of a second, capped at a couple of seconds for a non-stop stream) and returns everything
+that arrived, within `limit` and the char budget. With a pattern there is no settle: the match is
+what was asked for.
+
+#### Files (watching a log) **(J: built together with processes, not deferred)**
+
+A file differs from a process log in three ways, and each gets a rule:
+
+1. **A file can be rewritten, not just appended to.** While waiting, the tool remembers the file's
+   identity (device + inode where the OS has them) and size, plus a fingerprint of the last few KB
+   before the old end. A **shrink**, a **different inode** (log rotation by rename) or a **changed
+   fingerprint** (an editor saving a rewrite) ends the wait with "truncated or replaced — line numbers
+   restarted". A rewrite that leaves the fingerprinted bytes identical is not detectable without
+   re-reading the whole file, and is accepted as a limit.
+2. **A file never ends.** So a forever-wait on a file ends only on a match, new lines, a message,
+   Stop, truncation/replacement or deletion. That is what `"forever"` means; the description says so.
+3. **A writer can be mid-line.** In a wait, a file follows the process rule (D-104, R2 must-fix 3):
+   only lines ending in `\n` count as new, and an unterminated tail is shown marked "still being
+   written". Its line number is the same either way (N + 1), so numbering never disagrees with an
+   ordinary read. Without `wait` (and without a pattern), file reads are **unchanged**, byte for
+   byte (D-107c).
+
+More file rules:
+
+- **The file does not exist yet:** with `wait` it **waits for it to appear** ("the build writes
+  report.json"), then applies the condition; the footer says "appeared after 12s". Without `wait` a
+  missing file is the ordinary error. The fence is checked when the call begins **and again when the
+  file appears**, through the same resolve, so a symlink created later cannot lead outside it.
+- **Binary or image:** refused at the start; if the file that appears is binary, the wait ends with
+  the same refusal. Waiting is for text.
+- **A directory:** the ordinary error.
+- **Large files:** wait mode streams (the `scan` in `process-read.ts`, shared rather than copied) and
+  remembers the byte position of its last counted line, so a multi-GB log is never read whole and is
+  not rescanned on every check.
+- **How changes are noticed:** the build picks the mechanism (a stat poll is the robust baseline;
+  `fs.watch` is uneven across platforms, and a maintained watcher library is fine under D-45).
+
+#### Combinations refused, with the reason in the error
+
+| Request | Error says |
+| --- | --- |
+| `wait` negative, or neither a number nor `"forever"` | `wait` is seconds (0 or more) or "forever" |
+| `stream` with `path` | `stream` only applies to `process:` output (today it is silently ignored) |
+| `offset` past the end + 1 (process or file) | the existing past-the-end error, now also for waits: waiting for line N+5 is not a supported request |
+| `until`/`iuntil` empty, matching the empty string, containing a newline, or invalid | as above, naming the parameter |
+| `wait` or a pattern on a binary/image file | read_file waits on and searches text only |
+| `wait` on an ended process, no pattern | not an error: returns at once, "process has ended; no new lines will come" |
+
+`path` together with `process` keeps D-104's rule (path ignored), since the fence already treats
+`process:` reads that way (D-107j).
+
+#### Processes specifically
+
+- **An ended process** returns at once (nothing new can come); with a pattern, it searches what
+  exists.
+- **The process being waited on ends during the wait:** the result reports the end, and that
+  **counts as its completion notice**: the separate notice is dropped, because the agent has just
+  been told. Another process's notice is an inbound message and interrupts the wait.
+- **Stream line numbers differ** (`combined` vs `stdout` vs `stderr`); offsets and the skipped-lines
+  memory are kept per stream.
+
+#### The skipped-lines note
+
+The registry remembers, per process and stream, the last line a read showed. A negative-offset read
+whose window starts past it says "[lines a–b since your last read were not shown]". **Files get the
+same note only once they have been waited on** in this conversation (keyed by resolved path, reset
+when the file is truncated or replaced): an ordinary source file that was edited and re-read must not
+produce noise. No hidden cursor mode; the footer's offset stays the cursor.
+
+#### The pane **(J)**
+
+While a wait lasts, the pane's status shows it, uncluttered: what, the pattern, how long ("waiting on
+p3 for /listening on/i · 2m", "waiting on logs/app.log for new lines · 40s", "waiting for report.json
+to appear · 12s"). It is the status line, not a new panel.
+
+#### Known limits
+
+- **One wait at a time.** Tool calls in a turn run in order, so "wait for A or B" is not available;
+  a pattern on one source, or waiting on the process and letting other notices interrupt, covers
+  most needs. Recorded rather than built.
+- The rewrite-detection limit in *Files* (1).
+
+#### Tool description
+
+Says: wait rather than poll; follow output with the footer's offset, not a negative one; `until` and
+`iuntil` take regular expressions, per line; `"forever"` on a file ends only on a match, new lines,
+a message or Stop.
 
 ## Proposed (Claude's recommendation, pending Joshua)
 
