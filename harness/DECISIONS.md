@@ -820,7 +820,7 @@ to appear · 12s"). It is the status line, not a new panel.
 
 - **One wait at a time.** Tool calls in a turn run in order, so "wait for A or B" is not available;
   a pattern on one source, or waiting on the process and letting other notices interrupt, covers
-  most needs. Recorded rather than built.
+  most needs. **Later, without breaking this design (J, 2026-12-17):** a `background: true` wait, named like `run_command`'s, that returns at once and delivers its result as an inbound notice when it ends (the D-104 completion-notice path). Several can then run at once, one per file or process, and the first to fire wakes the agent. The blocking wait specified here is unchanged by it.
 - The rewrite-detection limit in *Files* (1).
 
 #### Tool description
