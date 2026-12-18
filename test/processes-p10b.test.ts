@@ -481,7 +481,7 @@ describe("delete_file(process:) — kill (D-104, G9)", () => {
     expect(res.content).toMatch(new RegExp(`^Process ${id} ended \\(killed with delete_file\\) after \\d+s\\.`));
     expect(res.content).toContain(`read_file(process: "${id}")`);
     expect(view(id)).toMatchObject({ status: "killed", killReason: "agent" });
-    expect((await read({ process: id })).content).toContain("up\n[lines 1–1 of 1 · killed with delete_file]");
+    expect((await read({ process: id })).content).toContain("up\n[line 1 of 1 · killed with delete_file]");
   });
 
   it.skipIf(!posix)("an already-ended process: nothing to kill, its outcome kept", async () => {

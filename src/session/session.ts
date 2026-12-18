@@ -32,7 +32,7 @@ import { buildWireMessages, endsWithUnansweredToolCall, pinnedProvider } from ".
 import type { Attachment, Conversation, Entry, InboundMeta, ModelSwitchEntry, SharedFile } from "../conversation/types.js";
 import type { Sandbox } from "../tools/sandbox.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { onProcess, type AgentAccess, type Tool, type ToolGate, type ToolPreview } from "../tools/types.js";
+import { onProcess, type AgentAccess, type Tool, type ToolGate, type ToolInterrupts, type ToolPreview } from "../tools/types.js";
 import { AllowAllGate } from "../tools/gate.js";
 import { isAskTool } from "../tools/ask-user.js";
 import { TODO_GUIDANCE, TODO_READ } from "../tools/todo-tools.js";
@@ -362,6 +362,14 @@ const quote = (s: string): string => `"${s}"`;
 
 /** The result a call gets when a Stop ends its turn before it ran (H-10). */
 const STOPPED_CALL = "stopped by the user — this call was not run";
+
+/** Who a queued message is from, as a wait's result names it (X-69): a person
+ *  typed it, another agent sent it (D-88), or a process ended (P10c). */
+function inboundSender(m: QueuedMessage): string {
+  if (!m.inbound) return "the user";
+  if (m.inbound.kind === "process") return `process ${m.inbound.from}, which ended`;
+  return m.inbound.from;
+}
 /** …and when the conversation simply moved on past it: a rewind onto a call,
  *  a `length` cut-off mid-call, a log written before this rule. */
 const SKIPPED_CALL = "not run — the conversation continued";
@@ -626,6 +634,10 @@ export class Session {
   private processesBase: string | undefined;
   /** Messages queued mid-turn, applied FIFO at each turn boundary (D-34). */
   private queue: QueuedMessage[] = [];
+  /** The interrupts of the tool call running now, if any (X-69): a Stop
+   *  aborts `stop`; a message arriving calls the `inbound` listeners. One at a
+   *  time, since the calls of a batch run in order. */
+  private toolInterrupt: { stop: AbortController; inbound: Set<(from: string) => void> } | undefined;
   /** A remark carried in on an approval decision (D-51), waiting for the tool
    *  batch to drain. It cannot land the moment it arrives: tool results must
    *  follow their assistant message unbroken, so a user message wedged between
@@ -1421,6 +1433,7 @@ export class Session {
       ...(opts.parked ? { parked: true } : {}),
     });
     this.emit({ type: "queue", queue: [...this.queue] });
+    this.inboundArrived(this.queue[this.queue.length - 1]!);
   }
 
   /**
@@ -1437,6 +1450,9 @@ export class Session {
    */
   private processEnded(view: TaskView): void {
     if (this.tasks.isDisposed || view.killReason === "agent") return;
+    // A `read_file` wait on this very process is reporting its end as its
+    // result (X-69): that is the notice, so a second one would only repeat it.
+    if (this.tasks.noticeHeld(view.id)) return;
     const log = this.tasks.log(view.id);
     const lines = log ? log.lines + (log.partial ? 1 : 0) : 0;
     const parked = view.killReason === "stop" || this.stopScope !== null;
@@ -1447,6 +1463,7 @@ export class Session {
       ...(parked ? { parked: true } : {}),
     });
     this.emit({ type: "queue", queue: [...this.queue] });
+    this.inboundArrived(this.queue[this.queue.length - 1]!);
     if (parked) {
       this.announceRest(); // idle to idle: it may owe a reply now
       return;
@@ -1974,6 +1991,10 @@ export class Session {
 
   private stopNow(scope: "hard" | "soft"): void {
     this.stopScope = scope;
+    // A tool blocked on a wait (X-69) returns now, whichever scope: a soft
+    // Stop lets running *commands* finish, but a wait is not work — it would
+    // only hold the turn open past the Stop.
+    this.toolInterrupt?.stop.abort();
     // A stop outranks a Retry that was mid-flight: the user changed their mind
     // about wanting this turn at all, so don't let the restart flag resurrect it.
     this.restartRequested = false;
@@ -3640,6 +3661,7 @@ export class Session {
     // must never count as the human speaking when a turn later drains it (D-89).
     this.queue.push(opts.openTurn === false ? { id: newId("q"), text, machine: true } : { id: newId("q"), text });
     this.emit({ type: "queue", queue: [...this.queue] });
+    this.inboundArrived(this.queue[this.queue.length - 1]!);
     if (this.status === "idle" && opts.openTurn !== false) await this.drainQueue();
   }
 
@@ -4299,6 +4321,45 @@ export class Session {
     return escapes;
   }
 
+  /** The interrupts handed to one tool call (X-69). */
+  private toolInterrupts(interrupt: { stop: AbortController; inbound: Set<(from: string) => void> }): ToolInterrupts {
+    return {
+      stop: interrupt.stop.signal,
+      inboundWaiting: () => {
+        // Between batches the queue is flushed (D-52), so anything here arrived
+        // during this batch and is waiting for the next model call.
+        const m = this.queue.find((q) => !q.machine);
+        return m ? inboundSender(m) : undefined;
+      },
+      onInbound: (listener) => {
+        interrupt.inbound.add(listener);
+        return () => interrupt.inbound.delete(listener);
+      },
+    };
+  }
+
+  /**
+   * A message was queued (X-69): tell a running tool that is listening. Off
+   * this stack, so a wait never ends inside `receive`'s caller — another
+   * session's `send_message`, or the registry's `task-end`. X-31's todo nudge
+   * is not a message to anyone: it waits for whatever turn comes.
+   */
+  private inboundArrived(m: QueuedMessage): void {
+    if (m.machine) return;
+    const listeners = this.toolInterrupt?.inbound;
+    if (!listeners || listeners.size === 0) return;
+    const from = inboundSender(m);
+    queueMicrotask(() => {
+      for (const l of [...listeners]) {
+        try {
+          l(from);
+        } catch (err) {
+          this.reportInternal("a tool's message listener failed", err, "warn");
+        }
+      }
+    });
+  }
+
   private async doExecute(
     call: ToolCall,
     tool: Tool,
@@ -4307,14 +4368,26 @@ export class Session {
   ): Promise<void> {
     this.emit({ type: "tool-start", name: tool.name });
     const startedAt = Date.now();
-    const res = await tool.execute(args, {
-      sandbox: this.sandbox!,
-      tasks: this.tasks,
-      todos: this.todoAccess,
-      acceptsImages: this.acceptsImages,
-      conversationId: this.conversation.id,
-      agents: this.agentAccess,
-    });
+    const interrupt = { stop: new AbortController(), inbound: new Set<(from: string) => void>() };
+    this.toolInterrupt = interrupt;
+    // A soft Stop lets the rest of the batch run (D-34), but a call that
+    // blocks must not hold the stopped turn open: it starts already stopped.
+    if (this.stopScope !== null) interrupt.stop.abort();
+    let res: Awaited<ReturnType<Tool["execute"]>>;
+    try {
+      res = await tool.execute(args, {
+        sandbox: this.sandbox!,
+        tasks: this.tasks,
+        todos: this.todoAccess,
+        acceptsImages: this.acceptsImages,
+        conversationId: this.conversation.id,
+        agents: this.agentAccess,
+        interrupts: this.toolInterrupts(interrupt),
+      });
+    } finally {
+      if (this.toolInterrupt === interrupt) this.toolInterrupt = undefined;
+      interrupt.inbound.clear();
+    }
     const note = edited ? "[note: the user edited the arguments before running]\n" : "";
     this.appendToolResult(call, note + res.content, res.isError ?? false, res.attachments, res.files);
     this.emit({

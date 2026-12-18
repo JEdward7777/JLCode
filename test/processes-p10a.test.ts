@@ -398,7 +398,7 @@ describe("read_file(process:) (D-104, R2 must-fix 3, R3)", () => {
     const all = await read({ process: id });
     expect(all.content).toBe("out1\nerr1\nout2\n[lines 1–3 of 3 · exited 0]");
     expect((await read({ process: id, stream: "stdout" })).content).toBe("out1\nout2\n[lines 1–2 of 2 · exited 0]");
-    expect((await read({ process: id, stream: "stderr" })).content).toBe("err1\n[lines 1–1 of 1 · exited 0]");
+    expect((await read({ process: id, stream: "stderr" })).content).toBe("err1\n[line 1 of 1 · exited 0]");
     // `path` is ignored when `process` is set.
     expect((await read({ process: id, path: "nonsense.txt" })).content).toContain("out1");
     expect((await read({ process: id, stream: "both" })).isError).toBe(true);
@@ -410,13 +410,22 @@ describe("read_file(process:) (D-104, R2 must-fix 3, R3)", () => {
     expect((await read({ process: id, offset: 3, limit: 2 })).content).toBe(
       "3\n4\n[lines 3–4 of 10 · exited 0 — continue with offset 5]",
     );
-    expect((await read({ process: id, offset: -2 })).content).toBe("9\n10\n[lines 9–10 of 10 · exited 0]");
-    expect((await read({ process: id, offset: "-3", limit: 1 })).content).toBe(
-      "8\n[lines 8–8 of 10 · exited 0 — continue with offset 9]",
+    // The read above showed up to line 4, so jumping to the tail says what it
+    // skipped (X-69's skipped-lines note).
+    expect((await read({ process: id, offset: -2 })).content).toBe(
+      "[lines 5–8 since your last read were not shown]\n9\n10\n[lines 9–10 of 10 · exited 0]",
     );
-    expect((await read({ process: id, offset: -99, limit: 1 })).content).toContain("[lines 1–1 of 10"); // clamps
+    expect((await read({ process: id, offset: "-3", limit: 1 })).content).toBe(
+      "8\n[line 8 of 10 · exited 0 — continue with offset 9]",
+    );
+    expect((await read({ process: id, offset: -99, limit: 1 })).content).toContain("[line 1 of 10"); // clamps
     expect((await read({ process: id, offset: 0 })).isError).toBe(true);
-    const past = await read({ process: id, offset: 11 });
+    // The line after the last of an ended process is the offset a footer would
+    // offer, so it answers rather than errs (X-69 review R3); beyond it errs.
+    expect((await read({ process: id, offset: 11 })).content).toBe(
+      "[process has ended (exited 0); no new lines will come · 10 lines in all]",
+    );
+    const past = await read({ process: id, offset: 12 });
     expect(past.isError).toBe(true);
     expect(past.content).toContain("past the end");
   });
@@ -429,22 +438,27 @@ describe("read_file(process:) (D-104, R2 must-fix 3, R3)", () => {
     });
     const id = tasks.all()[0]!.id;
     expect((await read({ process: id })).content).toBe(
-      "a\nb\npart\n[lines 1–2 of 2 so far, then line 3 (still being written) · running — continue with offset 3]",
+      "a\nb\npart\n[lines 1–2 of 2 so far, then line 3 (still being written) · running — continue with offset 4 (it picks up the rest of line 3)]",
     );
     // The window doesn't reach line N: no partial line, and it doesn't count toward limit.
     expect((await read({ process: id, limit: 1 })).content).toBe(
-      "a\n[lines 1–1 of 2 so far · running — continue with offset 2]",
+      "a\n[line 1 of 2 so far · running — continue with offset 2]",
     );
     expect((await read({ process: id, offset: 2, limit: 1 })).content).toBe(
-      "b\npart\n[lines 2–2 of 2 so far, then line 3 (still being written) · running — continue with offset 3]",
+      "b\npart\n[line 2 of 2 so far, then line 3 (still being written) · running — continue with offset 4 (it picks up the rest of line 3)]",
     );
     // -1 counts complete lines.
-    expect((await read({ process: id, offset: -1 })).content).toMatch(/^b\npart\n\[lines 2–2 of 2 so far/);
+    expect((await read({ process: id, offset: -1 })).content).toMatch(/^b\npart\n\[line 2 of 2 so far/);
     // N+1 is legal while running: the poll.
     expect((await read({ process: id, offset: 3 })).content).toBe(
-      "part\n[no new complete lines yet; line 3 (above) is still being written · running — continue with offset 3]",
+      "part\n[no new complete lines yet; line 3 (above) is still being written · running — continue with offset 4 (it picks up the rest of line 3)]",
     );
-    expect((await read({ process: id, offset: 4 })).isError).toBe(true);
+    // Line 3 was shown in part, so offset 4 carries its rest (X-69 review R3):
+    // nothing new yet.
+    expect((await read({ process: id, offset: 4 })).content).toBe(
+      "[no new output yet; line 3 is still being written · running — poll again with offset 4]",
+    );
+    expect((await read({ process: id, offset: 5 })).isError).toBe(true);
     tasks.kill(id, "user");
     await pending;
     // Ended: the partial line counts normally.
@@ -456,7 +470,7 @@ describe("read_file(process:) (D-104, R2 must-fix 3, R3)", () => {
     await until(() => tasks.all().length === 1 && tasks.log(tasks.all()[0]!.id)!.partial);
     const id = tasks.all()[0]!.id;
     expect((await read({ process: id })).content).toBe(
-      "Name: \n[no new complete lines yet; line 1 (above) is still being written · running — continue with offset 1]",
+      "Name: \n[no new complete lines yet; line 1 (above) is still being written · running — continue with offset 2 (it picks up the rest of line 1)]",
     );
     tasks.kill(id, "user");
     await pending;

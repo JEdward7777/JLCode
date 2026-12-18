@@ -255,6 +255,15 @@ interface InternalTask {
   /** An ended background task has been in one `list_dir(processes: true)`
    *  (D-104): it drops off the next. */
   shown: boolean;
+  /** The last line a read showed, per stream (0: none yet) — for the
+   *  skipped-lines note (X-69). The furthest, not the latest: re-reading an
+   *  early window does not make later lines unseen. */
+  readTo: Record<ProcessStream, number>;
+  /** A line still being written that a read showed, and the byte offset in
+   *  the log up to which it was shown (X-69 review R3): offset `line + 1` then
+   *  starts with the rest of that line, so a reply that finishes a prompt is
+   *  never lost. Dropped once a read shows the line whole. */
+  partialSeen: Record<ProcessStream, { line: number; pos: number } | undefined>;
   onBackground?: () => void;
 }
 
@@ -273,6 +282,11 @@ function countNewlines(buf: Buffer): number {
 export class TaskRegistry {
   private readonly tasks = new Map<string, InternalTask>();
   private readonly listeners = new Set<(e: TaskEvent) => void>();
+  /** Per task: called after output is appended — what a wait (X-69) watches.
+   *  Not a `TaskEvent`: those go to the browser, and output is far too chatty. */
+  private readonly outputListeners = new Map<string, Set<() => void>>();
+  /** Tasks whose completion notice a wait has taken over (X-69), counted. */
+  private readonly noticeHolds = new Map<string, number>();
   private dirSource: ProcessDirSource | undefined;
   private lease: ProcessDirLease | undefined;
   private disposed = false;
@@ -299,8 +313,22 @@ export class TaskRegistry {
     return () => this.listeners.delete(listener);
   }
 
+  /** Every listener hears every event, even past one that throws (review R2:
+   *  a throwing UI subscriber must not keep a wait's `task-end` listener from
+   *  running — a "forever" wait would hang). The first throw is rethrown once
+   *  all have run, so the callers' existing handling of it is unchanged. */
   private emit(e: TaskEvent): void {
-    for (const l of this.listeners) l(e);
+    let first: unknown;
+    let failed = false;
+    for (const l of [...this.listeners]) {
+      try {
+        l(e);
+      } catch (err) {
+        if (!failed) first = err;
+        failed = true;
+      }
+    }
+    if (failed) throw first;
   }
 
   /** The conversation directory, leased on the first task (R2: G3's temp dir is
@@ -342,6 +370,8 @@ export class TaskRegistry {
       detach: () => {},
       stdinFailed: false,
       shown: false,
+      readTo: { combined: 0, stdout: 0, stderr: 0 },
+      partialSeen: { combined: undefined, stdout: undefined, stderr: undefined },
       ...(options.onBackground ? { onBackground: options.onBackground } : {}),
     };
     this.tasks.set(id, task);
@@ -430,6 +460,91 @@ export class TaskRegistry {
     task.lines.combined += n;
     task.partial[stream] = partial;
     task.partial.combined = partial;
+    const watchers = this.outputListeners.get(task.view.id);
+    if (watchers) {
+      for (const l of [...watchers]) {
+        try {
+          l();
+        } catch {
+          /* a throw here is in a stream handler — a server crash */
+        }
+      }
+    }
+  }
+
+  /**
+   * Called after each piece of output a task writes, on any stream (X-69) —
+   * the counters in {@link log} are already updated. Returns the unsubscribe.
+   * A wait listens here rather than polling the file.
+   */
+  onOutput(id: string, listener: () => void): () => void {
+    let set = this.outputListeners.get(id);
+    if (!set) this.outputListeners.set(id, (set = new Set()));
+    set.add(listener);
+    return () => {
+      set.delete(listener);
+      if (set.size === 0 && this.outputListeners.get(id) === set) this.outputListeners.delete(id);
+    };
+  }
+
+  /**
+   * A wait on this task (X-69) takes over its completion notice: if the task
+   * ends while held, the wait's result reports the end and the Session drops
+   * the separate notice — the agent has just been told. The Session's own
+   * `task-end` listener is registered before any wait's, so it checks
+   * {@link noticeHeld} before the wait hears the end. Returns the release
+   * (idempotent).
+   */
+  holdNotice(id: string): () => void {
+    this.noticeHolds.set(id, (this.noticeHolds.get(id) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (this.noticeHolds.get(id) ?? 1) - 1;
+      if (left > 0) this.noticeHolds.set(id, left);
+      else this.noticeHolds.delete(id);
+    };
+  }
+
+  /** Is a wait holding this task's completion notice (X-69)? */
+  noticeHeld(id: string): boolean {
+    return (this.noticeHolds.get(id) ?? 0) > 0;
+  }
+
+  /** Remember that a read showed `stream` up to `line` (X-69's skipped-lines note). */
+  noteShown(id: string, stream: ProcessStream, line: number): void {
+    const t = this.tasks.get(id);
+    if (!t) return;
+    if (line > t.readTo[stream]) t.readTo[stream] = line;
+    const seen = t.partialSeen[stream];
+    if (seen && seen.line <= t.readTo[stream]) t.partialSeen[stream] = undefined;
+  }
+
+  /** Remember that a read showed line `line` — still being written — up to
+   *  byte `pos` of the log (X-69 review R3). Only forward, as a rule: a read
+   *  that shows less of the line than an earlier one does not make the rest
+   *  unseen. `fromStart` (review R6): this read showed the line from its first
+   *  byte, so `pos` is exactly what the agent has now seen — it replaces a
+   *  position further in that an excerpt recorded, whose head was never shown;
+   *  otherwise the continuation this read offers would skip that head. */
+  notePartialSeen(id: string, stream: ProcessStream, line: number, pos: number, fromStart = false): void {
+    const t = this.tasks.get(id);
+    if (!t || line <= t.readTo[stream]) return;
+    const seen = t.partialSeen[stream];
+    if (seen && (seen.line > line || (seen.line === line && seen.pos >= pos && !fromStart))) return;
+    t.partialSeen[stream] = { line, pos };
+  }
+
+  /** The line a read showed only in part, and how far (X-69 review R3). */
+  partialSeen(id: string, stream: ProcessStream): { line: number; pos: number } | undefined {
+    const seen = this.tasks.get(id)?.partialSeen[stream];
+    return seen ? { ...seen } : undefined;
+  }
+
+  /** The furthest line a read has shown of `stream` (0: none yet). */
+  lastShown(id: string, stream: ProcessStream): number {
+    return this.tasks.get(id)?.readTo[stream] ?? 0;
   }
 
   private streamEnd(task: InternalTask, stream: "stdout" | "stderr"): void {

@@ -47,8 +47,33 @@ export interface AgentAccess {
   setAgentMode(name: string, mode: Mode): string;
 }
 
+/**
+ * What can cut a running tool call short (X-69). Built for `read_file`'s
+ * waits, kept general so any tool that blocks — a later background wait, a
+ * file wait — can take the same two signals. A tool that ignores them is
+ * simply not interruptible, which is every tool that finishes on its own.
+ */
+export interface ToolInterrupts {
+  /** Aborted when a Stop (either scope) reaches the session while the call
+   *  runs: the turn is ending, so nothing should keep it waiting. */
+  stop: AbortSignal;
+  /** Who sent a message that is already queued for the next model call
+   *  (D-52) — one that arrived earlier in this batch — or `undefined`. */
+  inboundWaiting(): string | undefined;
+  /** Hear of the next message to arrive for the session while the call runs:
+   *  a person's queued text, a sub-agent's message (D-88), another process's
+   *  completion notice. The listener gets the sender, in words ("the user",
+   *  "agent-2", "process task_…"). Never called synchronously. Returns the
+   *  unsubscribe. Machine-written notes (X-31's todo nudge) do not count. */
+  onInbound(listener: (from: string) => void): () => void;
+}
+
 export interface ToolContext {
   sandbox: Sandbox;
+  /** Stop and inbound-message interrupts for a call that blocks (X-69). The
+   *  Session supplies them per call; absent, a wait ends only on its own
+   *  terms. */
+  interrupts?: ToolInterrupts;
   /** The calling session's agent tree (D-88), for the agent tools. */
   agents?: AgentAccess;
   /** Background-task registry (D-34) — long-running commands register here so

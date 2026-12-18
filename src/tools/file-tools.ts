@@ -8,7 +8,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { editTools, renderDiff } from "./edit-tools.js";
 import { MAX_IMAGE_BYTES, classifyFile, humanBytes, looksBinary } from "./media.js";
-import { readProcess } from "./process-read.js";
+import { RE2JS } from "re2js";
+import { readProcess, waitProcess, type WaitPattern } from "./process-read.js";
 import { describeState, formatDuration, type ProcessStream, type TaskRegistry } from "./task-registry.js";
 import type { FilePreview, StdinPreview, Tool, ToolContext, ToolPreview, ToolResult } from "./types.js";
 
@@ -155,6 +156,78 @@ function previewSource(abs: string): { text: string; bytes: number } | { error: 
   }
 }
 
+/** A wait's arguments (X-69), or the refusal naming what was odd about them. */
+interface WaitArgs {
+  waitMs: number | "forever";
+  patterns: WaitPattern[];
+}
+
+/** Is `key` given at all? `null` reads as absent: models send it for "unset",
+ *  and a plain read with `wait: null` must stay a plain read. */
+function given(args: Record<string, unknown>, key: string): boolean {
+  return args[key] !== undefined && args[key] !== null;
+}
+
+/** A line no "match every line" pattern can miss, and few real ones hit. */
+const NONEMPTY_PROBE = "\u0001jlcode-probe\u0001";
+
+/** One `until`/`iuntil`, validated (X-69 *Matching*), or the refusal. */
+function waitPattern(args: Record<string, unknown>, param: "until" | "iuntil"): WaitPattern | ToolResult | undefined {
+  if (!given(args, param)) return undefined;
+  const v = args[param];
+  if (typeof v !== "string") return err(`read_file '${param}' must be a string: a regular expression, tested against each line`);
+  if (v === "") return err(`read_file '${param}' is empty — give a regular expression to look for`);
+  // Only a literal newline is refused: `[^\n]*x` is a fine per-line pattern,
+  // and an escaped `\n` simply never matches (the description says so).
+  if (v.includes("\n")) {
+    return err(`read_file '${param}' contains a newline; it is tested against one line at a time, so it could never match`);
+  }
+  let re: RE2JS;
+  try {
+    // RE2 (D-45, re2js): linear time, so no pattern — however it backtracks
+    // in a JS engine — can freeze the server, Stop included, while a wait
+    // re-tests a growing line. Pure JS rather than the native `re2`, so an
+    // `npx` install never needs a compiler.
+    re = RE2JS.compile(v, param === "iuntil" ? RE2JS.CASE_INSENSITIVE : 0);
+  } catch (e) {
+    return err(
+      `read_file '${param}' is not a regular expression this matcher accepts: ${(e as Error).message}. ` +
+        `Lookaround and backreferences are not supported (matching runs in linear time)`,
+    );
+  }
+  // Matching "" alone is fine (`^$` finds empty lines); matching "" *and* an
+  // arbitrary line is matching every line.
+  if (re.test("") && re.test(NONEMPTY_PROBE)) {
+    return err(
+      `read_file '${param}' (/${v}/) matches an empty string, so it would match every line — make it need at least one character`,
+    );
+  }
+  return { param, source: v, re };
+}
+
+/** `wait` / `until` / `iuntil` (X-69): undefined when none is given — a plain read. */
+function waitArgs(args: Record<string, unknown>): WaitArgs | ToolResult | undefined {
+  if (!given(args, "wait") && !given(args, "until") && !given(args, "iuntil")) return undefined;
+  const patterns: WaitPattern[] = [];
+  for (const param of ["until", "iuntil"] as const) {
+    const p = waitPattern(args, param);
+    if (p && "content" in p) return p;
+    if (p) patterns.push(p);
+  }
+  // A pattern without `wait` is one check (X-69): `wait: 0`.
+  if (!given(args, "wait")) return { waitMs: 0, patterns };
+  let w = args.wait;
+  if (typeof w === "string") {
+    const t = w.trim();
+    w = t.toLowerCase() === "forever" ? "forever" : t !== "" && Number.isFinite(Number(t)) ? Number(t) : w;
+  }
+  if (w === "forever") return { waitMs: "forever", patterns };
+  if (typeof w !== "number" || !Number.isFinite(w) || w < 0) {
+    return err(`read_file 'wait' is seconds (0 or more; fractions are fine) or "forever"`);
+  }
+  return { waitMs: Math.round(w * 1000), patterns };
+}
+
 /** How long `delete_file(process:)` waits for the killed tree to finish before
  *  answering anyway — the group kill is SIGKILL, so this is a backstop. */
 const KILL_WAIT_MS = 5000;
@@ -187,6 +260,26 @@ async function writeStdin(args: Record<string, unknown>, ctx: ToolContext): Prom
     return err("write_file with 'process' needs 'content' to send, or 'close: true' to send EOF");
   }
   const tasks = ctx.tasks;
+  // Where its reply will start, taken before the write: a reply can land
+  // before the next call, and a bare wait from "the end now" would miss it.
+  // The line being written (a prompt) is that line — its reply finishes it.
+  // One offset, from what the agent has seen (X-69 review R3): past a prompt
+  // it was shown, the line after it — which starts with the rest of the
+  // prompt's line, so a reply that finishes it is not lost; a prompt it has
+  // not read, that line itself, so nothing is.
+  const before = tasks?.log(id);
+  let replyFrom = before ? before.lines + 1 : 1;
+  let promptNote = "";
+  if (tasks && before && !before.ended && before.partial) {
+    const L = before.lines + 1;
+    const seen = tasks.partialSeen(id, "combined");
+    if (seen?.line === L && tasks.lastShown(id, "combined") < L) {
+      replyFrom = L + 1;
+      promptNote = ` Offset ${L + 1} starts with the rest of line ${L}, after the prompt you were shown.`;
+    } else {
+      promptNote = ` Line ${L} (still being written, not yet read) is included.`;
+    }
+  }
   const out = tasks ? await tasks.write(id, content, close) : ({ kind: "unknown" } as const);
   switch (out.kind) {
     case "unknown":
@@ -204,7 +297,11 @@ async function writeStdin(args: Record<string, unknown>, ctx: ToolContext): Prom
       const what = out.bytes > 0 ? `wrote ${out.bytes} byte${out.bytes === 1 ? "" : "s"} to the stdin of process ${id}` : `process ${id}`;
       const eof = out.closed ? (out.bytes > 0 ? ", then closed it (EOF)" : ": closed its stdin (EOF)") : "";
       const queued = out.pending ? " — it hasn't read them yet; they are queued in the pipe" : "";
-      return ok(`${what}${eof}${queued}. Read what it does next: read_file(process: "${id}", offset: -20).`);
+      return ok(
+        `${what}${eof}${queued}. Wait for its reply rather than poll: read_file(process: "${id}", ` +
+          `offset: ${replyFrom}, wait: 30, until: "<what you expect>") — or without until for any new output ` +
+          `(line numbers in the combined output).${promptNote}`,
+      );
     }
   }
 }
@@ -312,7 +409,21 @@ function readFileTool(options: FileToolsOptions): Tool {
           "returned window sits, so you can always reach the tail. A negative 'offset' counts from the end " +
           "('offset: -50' reads the last 50 lines). Set 'process' instead of 'path' to read a command's " +
           "output by its process id (the id a capped run_command result names), as lines like a file; the " +
-          "reply says how far the output has got and whether the process is still running." +
+          "reply says how far the output has got and whether the process is still running. To wait for " +
+          "output rather than poll, add 'wait' (seconds, or \"forever\" — there is no cap) and/or 'until' (a " +
+          "regular expression, case-sensitive) or 'iuntil' (the same, case-insensitive; '/…/i' slash syntax is " +
+          "not understood). Patterns are RE2 syntax: no lookaround or backreferences, and \\s is ASCII " +
+          "whitespace. They are tested per line, so " +
+          "\\n never matches, with colour codes and a trailing \\r removed, including a line still " +
+          "being written such as a prompt. A wait returns on a match, new output, the process ending, the time " +
+          "running out, or a message arriving for you, and its footer says which and gives the offset to " +
+          "continue from: follow output with that offset, not a negative one (after a line still being " +
+          "written, such as a prompt, it is the line after it, and that read starts with the rest of the " +
+          "prompt's line — the reply). Without 'offset', a pattern " +
+          "searches from line 1 (existing output too) and a bare 'wait' waits for lines after the current end. " +
+          "A bare wait counts only complete lines, so to wait for a prompt (text with no newline yet) use " +
+          "'until' or 'iuntil'; " +
+          "a pattern without 'wait' is one check. Waits work on 'process' output only for now." +
           (acceptsImages
             ? " PNG, JPEG, GIF and WebP files come back as pictures you can actually look at: this tool's " +
               "reply names the file, and the image itself is attached to the message right after it."
@@ -332,6 +443,22 @@ function readFileTool(options: FileToolsOptions): Tool {
               enum: ["stdout", "stderr"],
               description: "With 'process': one stream only. Default: both, interleaved as they arrived",
             },
+            // A string, so "forever" fits one plain type every provider accepts
+            // (a type array is not universally understood); a number is taken too.
+            wait: {
+              type: "string",
+              description:
+                "With 'process': seconds to wait for output (\"30\", \"0.5\"; 0 or more), or \"forever\". " +
+                "Stop and an arriving message always end it",
+            },
+            until: {
+              type: "string",
+              description:
+                "With 'process': a regular expression (case-sensitive), tested per line; the wait ends at the " +
+                "first matching line and the window ends there ('limit' = lines ending at the match). " +
+                "'error|FAILED' looks for either",
+            },
+            iuntil: { type: "string", description: "As 'until', case-insensitive (after grep -i)" },
           },
           // No `required: ["path"]` (R2 nit): with `process` set it is not
           // needed, and a required one only teaches models to send junk paths.
@@ -354,6 +481,23 @@ function readFileTool(options: FileToolsOptions): Tool {
         if (stream !== "combined" && stream !== "stdout" && stream !== "stderr") {
           return err("read_file 'stream' must be \"stdout\" or \"stderr\" (leave it out for both, interleaved)");
         }
+        const wait = waitArgs(args);
+        if (wait && "content" in wait) return wait;
+        if (wait) {
+          return waitProcess(
+            ctx.tasks,
+            {
+              id: id.trim(),
+              stream: stream as ProcessStream,
+              ...(offset !== undefined ? { offset } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+              maxChars: MAX_READ_CHARS,
+              waitMs: wait.waitMs,
+              patterns: wait.patterns,
+            },
+            ctx.interrupts,
+          );
+        }
         return readProcess(ctx.tasks, {
           id: id.trim(),
           stream: stream as ProcessStream,
@@ -365,6 +509,14 @@ function readFileTool(options: FileToolsOptions): Tool {
 
       const p = reqStr(args, "path");
       if (p === undefined) return err("read_file requires a string 'path' (or 'process' to read a command's output)");
+      // Waits on files are X-69b; until then say so rather than ignore them.
+      const named = (["wait", "until", "iuntil"] as const).filter((k) => given(args, k));
+      if (named.length > 0) {
+        return err(
+          `read_file ${named.map((k) => `'${k}'`).join(", ")} on a file is not yet supported — waiting works on ` +
+            `'process' output only for now; read the file without it`,
+        );
+      }
       const r = ctx.sandbox.resolve(p, "read");
       if (!r.ok) return err(r.reason);
       try {

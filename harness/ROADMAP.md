@@ -24,6 +24,10 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-17 (X-69a ✅ — waits on a background process; ratchet, X-69b next).** **Next free ids: D-120, X-70, H-44.**
+>
+> X-69a (D-119; R1–R6 FIX → R7 CLEAN): `read_file(process:)` gains `wait` (seconds or "forever"), `until`, `iuntil` (RE2). Results always say why they returned; Stop and inbound messages interrupt (named sender). The continuation rule for lines still being written (offset K includes the unseen rest of line K−1) keeps prompt → reply flows lossless; a seeded fuzz guards it. Live fixtures re-recorded ($0.0745, approved by Joshua for this build: paid runs under $5 need no ask **for X-69 only**). Free tiers green: **1703**. **Next: X-69b** (file waits) then **X-69c** (pane), ratchet; `path:` waits are refused with "not yet supported" until X-69b. X-69b will change read_file's description again → re-record the same three fixtures and prune.
+
 > **Resume block — 2026-12-15 (X-64 ✅ — two prices + nested spend caps; ratchet).** **Next free ids: D-118, X-69, H-44.**
 >
 > X-64b (D-117; R1–R3 FIX → R4 CLEAN): a cap belongs to the pane it was set on and limits that thread plus everything under it; an agent stops at the first cap it hits (own or an ancestor's), the banner names it, and raising from an ancestor-bound pane raises that ancestor's cap. Sub-agent chips hint at an ancestor's cap. The cap is now checked before *every* model call (compaction and the watchdog included). The reviews also closed: a raise under a persistence fault no longer shows a stale banner whose buttons could lower the cap; a Compact click refused by a cap carries only that turn's resume. Filed: **H-43 (caps never survive a restart — pre-existing)**; X-68 (async questions) designed by Joshua, not built. Free tiers green: **1628**. **Next:** H-43 or X-68 (Joshua's pick), then H-38.
@@ -3086,7 +3090,7 @@ D-104…D-109 rules it refines (process reads, footers, notices). **Baseline:** 
 (2026-12-17). **Next free ids:** D-118, X-70, H-44. **Stop point:** all three slices committed and pushed. No paid tier:
 Tier-0 + a peek for (c).
 
-### X-69a — waits on a background process (Tier-0)
+### X-69a — waits on a background process (Tier-0) ✅ *(2026-12-17, D-119 — R1–R6 FIX (four rounds on lines still being written, settled by the continuation rule) → R7 CLEAN; 1703 green; live fixtures re-recorded $0.0745)*
 `read_file(process:)` gains `wait` (seconds or `"forever"`, no cap), `until`, `iuntil`. Every end cause in the design's
 table that applies to processes (match, new output, process ended, timed out, inbound message — named in the result —
 and Stop), the start-point defaults (bare wait = after the current end; a pattern = from line 1; a negative offset

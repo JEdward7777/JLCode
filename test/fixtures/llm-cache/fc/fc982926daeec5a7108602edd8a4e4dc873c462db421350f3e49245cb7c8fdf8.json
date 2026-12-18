@@ -1,0 +1,1 @@
+{"text":"It shows a fluffy brown tabby cat looking at the camera.","toolCalls":[],"finishReason":"stop","provider":"Claude Platform on AWS","usage":{"promptTokens":3238,"completionTokens":24,"totalTokens":3262,"cachedTokens":2827,"cacheWriteTokens":409,"costUsd":0.012227}}
