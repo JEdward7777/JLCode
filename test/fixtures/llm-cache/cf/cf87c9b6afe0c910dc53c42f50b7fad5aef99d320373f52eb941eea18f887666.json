@@ -1,0 +1,1 @@
+{"text":"It shows a brown tabby cat with yellow-green eyes looking at the camera.","toolCalls":[],"finishReason":"stop","provider":"Claude Platform on AWS","usage":{"promptTokens":3397,"completionTokens":29,"totalTokens":3426,"cachedTokens":2986,"cacheWriteTokens":409,"costUsd":0.012636}}

@@ -7,6 +7,7 @@ import type { Mode } from "../config/types.js";
 import type { ToolDef } from "../llm/types.js";
 import type { Sandbox } from "./sandbox.js";
 import type { TaskRegistry } from "./task-registry.js";
+import type { FileFollowMemory } from "./file-follow.js";
 import type { TodoAccess } from "../conversation/todos.js";
 import type { Attachment, SharedFile } from "../conversation/types.js";
 
@@ -79,6 +80,10 @@ export interface ToolContext {
   /** Background-task registry (D-34) — long-running commands register here so
    *  they can be listed, killed, and watchdog-watched. */
   tasks?: TaskRegistry;
+  /** What reads have shown of the files this conversation has waited on
+   *  (X-69b) — the skipped-lines note and the rest of a line shown in part.
+   *  Absent, a file wait works but remembers nothing past itself. */
+  files?: FileFollowMemory;
   /** The shared todo list (X-31). Supplied by the Session, which owns the branch
    *  the operations are appended to and the read barrier over writes. */
   todos?: TodoAccess;

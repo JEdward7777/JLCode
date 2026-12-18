@@ -341,7 +341,10 @@ const applyEdits: Tool = {
       const r = ctx.sandbox.resolve(rel);
       if (!r.ok) return { content: `fence rejected ${rel} after planning: ${r.reason}`, isError: true };
       try {
-        // Atomic per file (temp → rename), same as write_file (D-30).
+        // Atomic per file (temp → rename), same as write_file (D-30). A file
+        // the conversation waited on is forgotten first: the rename gives it a
+        // new inode, and the agent's own edit is not a rotation (X-69b R2).
+        ctx.files?.forget(r.path);
         const tmp = path.join(path.dirname(r.path), `.${path.basename(r.path)}.${process.pid}.tmp`);
         fs.writeFileSync(tmp, p.output);
         fs.renameSync(tmp, r.path);

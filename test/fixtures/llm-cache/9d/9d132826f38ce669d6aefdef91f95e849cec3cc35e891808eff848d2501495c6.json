@@ -1,0 +1,1 @@
+{"text":"Waiting for \"agent-1\" to complete the task.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":2495,"completionTokens":13,"totalTokens":2508,"cachedTokens":2432,"cacheWriteTokens":0,"costUsd":0.00019965}}

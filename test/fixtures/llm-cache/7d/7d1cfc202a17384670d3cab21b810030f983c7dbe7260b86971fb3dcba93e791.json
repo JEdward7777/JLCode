@@ -1,1 +1,0 @@
-{"text":"The message has been sent to \"agent-1.\" It will proceed with writing to the file.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":2369,"completionTokens":21,"totalTokens":2390,"cachedTokens":2304,"cacheWriteTokens":0,"costUsd":0.00019515}}

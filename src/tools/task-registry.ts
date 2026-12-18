@@ -40,6 +40,7 @@ import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { newId } from "../util/id.js";
 import type { ProcessDirLease } from "./process-store.js";
+import { LineMemory } from "./line-memory.js";
 
 export type TaskStatus = "running" | "exited" | "killed";
 
@@ -255,15 +256,9 @@ interface InternalTask {
   /** An ended background task has been in one `list_dir(processes: true)`
    *  (D-104): it drops off the next. */
   shown: boolean;
-  /** The last line a read showed, per stream (0: none yet) — for the
-   *  skipped-lines note (X-69). The furthest, not the latest: re-reading an
-   *  early window does not make later lines unseen. */
-  readTo: Record<ProcessStream, number>;
-  /** A line still being written that a read showed, and the byte offset in
-   *  the log up to which it was shown (X-69 review R3): offset `line + 1` then
-   *  starts with the rest of that line, so a reply that finishes a prompt is
-   *  never lost. Dropped once a read shows the line whole. */
-  partialSeen: Record<ProcessStream, { line: number; pos: number } | undefined>;
+  /** What reads have shown, per stream (X-69): the skipped-lines note, and
+   *  the rest of a line shown in part (review R3). See {@link LineMemory}. */
+  seen: Record<ProcessStream, LineMemory>;
   onBackground?: () => void;
 }
 
@@ -370,8 +365,7 @@ export class TaskRegistry {
       detach: () => {},
       stdinFailed: false,
       shown: false,
-      readTo: { combined: 0, stdout: 0, stderr: 0 },
-      partialSeen: { combined: undefined, stdout: undefined, stderr: undefined },
+      seen: { combined: new LineMemory(), stdout: new LineMemory(), stderr: new LineMemory() },
       ...(options.onBackground ? { onBackground: options.onBackground } : {}),
     };
     this.tasks.set(id, task);
@@ -512,39 +506,31 @@ export class TaskRegistry {
     return (this.noticeHolds.get(id) ?? 0) > 0;
   }
 
+  /** What reads have shown of `stream` (X-69): the skipped-lines note and
+   *  the rest of a line shown in part. Undefined for an unknown id. */
+  memory(id: string, stream: ProcessStream): LineMemory | undefined {
+    return this.tasks.get(id)?.seen[stream];
+  }
+
   /** Remember that a read showed `stream` up to `line` (X-69's skipped-lines note). */
   noteShown(id: string, stream: ProcessStream, line: number): void {
-    const t = this.tasks.get(id);
-    if (!t) return;
-    if (line > t.readTo[stream]) t.readTo[stream] = line;
-    const seen = t.partialSeen[stream];
-    if (seen && seen.line <= t.readTo[stream]) t.partialSeen[stream] = undefined;
+    this.memory(id, stream)?.noteShown(line);
   }
 
   /** Remember that a read showed line `line` — still being written — up to
-   *  byte `pos` of the log (X-69 review R3). Only forward, as a rule: a read
-   *  that shows less of the line than an earlier one does not make the rest
-   *  unseen. `fromStart` (review R6): this read showed the line from its first
-   *  byte, so `pos` is exactly what the agent has now seen — it replaces a
-   *  position further in that an excerpt recorded, whose head was never shown;
-   *  otherwise the continuation this read offers would skip that head. */
+   *  byte `pos` of the log (X-69 review R3); see {@link LineMemory.notePartialSeen}. */
   notePartialSeen(id: string, stream: ProcessStream, line: number, pos: number, fromStart = false): void {
-    const t = this.tasks.get(id);
-    if (!t || line <= t.readTo[stream]) return;
-    const seen = t.partialSeen[stream];
-    if (seen && (seen.line > line || (seen.line === line && seen.pos >= pos && !fromStart))) return;
-    t.partialSeen[stream] = { line, pos };
+    this.memory(id, stream)?.notePartialSeen(line, pos, fromStart);
   }
 
   /** The line a read showed only in part, and how far (X-69 review R3). */
   partialSeen(id: string, stream: ProcessStream): { line: number; pos: number } | undefined {
-    const seen = this.tasks.get(id)?.partialSeen[stream];
-    return seen ? { ...seen } : undefined;
+    return this.memory(id, stream)?.partialSeen();
   }
 
   /** The furthest line a read has shown of `stream` (0: none yet). */
   lastShown(id: string, stream: ProcessStream): number {
-    return this.tasks.get(id)?.readTo[stream] ?? 0;
+    return this.memory(id, stream)?.lastShown() ?? 0;
   }
 
   private streamEnd(task: InternalTask, stream: "stdout" | "stderr"): void {

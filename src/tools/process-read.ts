@@ -26,12 +26,20 @@
  * complete lines as new, tests the partial one against its pattern, and says in
  * its footer why it returned. A negative-offset read that jumps past lines no
  * read has shown says so (the skipped-lines note) — plain reads included.
+ *
+ * Waits on a file (X-69b, `file-follow.ts`) are the same wait over another
+ * source: `waitOn` takes a {@link FollowSource}, and the scanning, matching,
+ * windows, continuation and footers here serve both. A file's reads stop at
+ * the end it has counted (`FollowLog.size`) and may start at a line it knows
+ * (`near`), so a big log is neither misnumbered while it grows nor rescanned
+ * from byte 0.
  */
 import fs from "node:fs";
 import type { RE2JS } from "re2js";
 import ansiRegex from "ansi-regex";
 import stripAnsi from "strip-ansi";
 import type { ToolInterrupts, ToolResult } from "./types.js";
+import type { LineMemory } from "./line-memory.js";
 import {
   describeState,
   formatDuration,
@@ -42,6 +50,32 @@ import {
 } from "./task-registry.js";
 
 const CHUNK = 64 * 1024;
+
+/**
+ * A growing log as one check sees it (X-69): a process stream's (the
+ * registry's {@link ProcessLog}), or a watched file's (X-69b). `size`, when
+ * set, is how far the log has been counted: every read stops there, so the
+ * lines a read finds and the count it reports never disagree while a file
+ * grows between a check and the read that follows it. A process log is
+ * counted as it is written, so it needs no limit.
+ */
+export interface FollowLog {
+  file: string;
+  /** Complete lines — every `\n` up to the counted end. */
+  lines: number;
+  /** Bytes after the last `\n`: a line still being written (or, once ended,
+   *  a last line with no newline, which then counts normally). */
+  partial: boolean;
+  /** No more output will come. Never true for a file: a file never ends. */
+  ended: boolean;
+  size?: number;
+}
+
+/** Where a read of `fd` stops: its end, or the counted end when there is one. */
+function endOf(fd: number, limit: number | undefined): number {
+  const size = fs.fstatSync(fd).size;
+  return limit === undefined ? size : Math.min(size, limit);
+}
 
 export interface ProcessReadRequest {
   id: string;
@@ -317,14 +351,19 @@ function scan(
    *  window: a line after other text that doesn't fit waits for the next
    *  read, whole (review R5). */
   clipFirst = true,
+  /** The counted end (see {@link FollowLog}). */
+  limit?: number,
+  /** A known line start at or before `from` (X-69b): a watched file's deep
+   *  offset is not scanned from byte 0. */
+  near?: Cursor,
 ): ScanResult {
   const lines: string[] = [];
   const byteCap = maxChars * 4;
   let chars = 0;
-  let line = 1;
+  let line = near && near.line <= from ? near.line : 1;
   let pending: Buffer[] = []; // the current line's bytes, kept only when they matter
   let pendingBytes = 0;
-  let lineStart = 0; // byte offset where the current line starts
+  let lineStart = near && near.line <= from ? near.pos : 0; // byte offset where the current line starts
   let cut = false; // the current line had more bytes than were kept
   const none = { tailRaw: Buffer.alloc(0), tailStart: 0, tailCut: false, tailFits: false };
   const keep = (b: Buffer): void => {
@@ -343,9 +382,9 @@ function scan(
   const last = from + count - 1;
   const fd = fs.openSync(file, "r");
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = endOf(fd, limit);
     const buf = Buffer.alloc(CHUNK);
-    let pos = 0;
+    let pos = lineStart;
     while (pos < size) {
       const got = fs.readSync(fd, buf, 0, Math.min(CHUNK, size - pos), pos);
       if (got <= 0) break;
@@ -422,10 +461,10 @@ interface Rest {
   tail?: LineTail;
 }
 
-function readRest(file: string, pos: number, line: number, ended: boolean, byteCap: number): Rest {
+function readRest(file: string, pos: number, line: number, ended: boolean, byteCap: number, limit?: number): Rest {
   const fd = fs.openSync(file, "r");
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = endOf(fd, limit);
     const buf = Buffer.alloc(CHUNK);
     const kept: Buffer[] = [];
     let keptBytes = 0;
@@ -471,17 +510,17 @@ function readRest(file: string, pos: number, line: number, ended: boolean, byteC
 
 /** The line a read showed only in part — the anchor of offset `line + 1`'s
  *  continuation — or undefined. */
-function seenPartly(tasks: TaskRegistry, id: string, stream: ProcessStream): { line: number; pos: number } | undefined {
-  const seen = tasks.partialSeen(id, stream);
-  return seen && tasks.lastShown(id, stream) < seen.line ? seen : undefined;
+function seenPartly(mem: LineMemory): { line: number; pos: number } | undefined {
+  const seen = mem.partialSeen();
+  return seen && mem.lastShown() < seen.line ? seen : undefined;
 }
 
 /** What offset `from` carries before line `from`: the unseen rest of line
  *  `from − 1`, when a read showed that line only in part. */
-function restBefore(tasks: TaskRegistry, id: string, stream: ProcessStream, log: ProcessLog, from: number, byteCap: number): Rest | undefined {
-  const seen = seenPartly(tasks, id, stream);
+function restBefore(mem: LineMemory, log: FollowLog, from: number, byteCap: number): Rest | undefined {
+  const seen = seenPartly(mem);
   if (!seen || seen.line !== from - 1) return undefined;
-  return readRest(log.file, seen.pos, from - 1, log.ended, byteCap);
+  return readRest(log.file, seen.pos, from - 1, log.ended, byteCap, log.size);
 }
 
 /** The rest of a line as a window shows it: labelled, so it is never read as
@@ -489,6 +528,9 @@ function restBefore(tasks: TaskRegistry, id: string, stream: ProcessStream, log:
 function restLine(line: number, text: string): string {
   return `[line ${n(line)}, continued] ${text}`;
 }
+
+/** How a footer says the continuation offset carries a line's rest. */
+const PICKS_UP = "it picks up";
 
 /** What one read shows (plain reads and waits for new output alike). */
 interface Win {
@@ -513,7 +555,17 @@ interface Win {
  * then complete lines within `limit` and `maxChars`, then — when it reaches
  * the end while running — the line still being written.
  */
-function windowOf(log: ProcessLog, from: number, limit: number | undefined, maxChars: number, rest?: Rest): Win {
+function windowOf(
+  log: FollowLog,
+  from: number,
+  limit: number | undefined,
+  maxChars: number,
+  rest?: Rest,
+  near?: Cursor,
+  /** The line still being written counts toward `limit`, as a plain file
+   *  read counts it (X-69b review R2). */
+  partialInLimit = false,
+): Win {
   const running = !log.ended;
   const N = log.lines;
   const total = running ? N : N + (log.partial ? 1 : 0);
@@ -574,12 +626,14 @@ function windowOf(log: ProcessLog, from: number, limit: number | undefined, maxC
   // shown to its end.
   if ((rest && !rest.complete) || restOpen || budget <= 0) return win;
   const count = limit === undefined ? Math.max(0, total - from + 1) : Math.min(limit, Math.max(0, total - from + 1));
-  const reaches = from + count - 1 >= total; // the window ends at line N
+  // The window ends at line N — or, when the partial line takes a place in
+  // `limit`, only when the limit has room for it.
+  const reaches = partialInLimit && limit !== undefined ? from + limit - 1 > N : from + count - 1 >= total;
   // The bytes after the last `\n` are line N+1: wanted when the window reaches
   // it — marked while running, an ordinary last line once ended.
   const wantTail = log.partial && reaches && from <= N + 1;
   const alone = win.body.length === 0;
-  const r = scan(log.file, from, Math.max(0, Math.min(count, N - from + 1)), budget, wantTail, alone);
+  const r = scan(log.file, from, Math.max(0, Math.min(count, N - from + 1)), budget, wantTail, alone, log.size, near);
   // An ended process's last line is a whole line: shown whole, or — when
   // other lines are already in the window — left for the next read.
   const endTail = !running && wantTail && !r.clipped && (r.tailFits || (alone && r.lines.length === 0)) ? [r.tail] : [];
@@ -614,17 +668,18 @@ function nextOf(win: Win, from: number): number {
   return win.linesShown > 0 ? from + win.linesShown : from;
 }
 
-/** " — continue with offset 7 (it picks up the rest of line 6)" / "". */
-function moreOf(win: Win, next: number, running: boolean, total: number): string {
-  if (win.partial !== undefined) return ` — continue with offset ${next} (it picks up the rest of line ${n(win.partial)})`;
+/** " — continue with offset 7 (it picks up the rest of line 6)" / "".
+ *  `picksUp`: who picks it up — on a file, only a wait does (X-69b). */
+function moreOf(win: Win, next: number, running: boolean, total: number, picksUp = PICKS_UP): string {
+  if (win.partial !== undefined) return ` — continue with offset ${next} (${picksUp} the rest of line ${n(win.partial)})`;
   return running || next <= total ? ` — continue with offset ${next}` : "";
 }
 
 /** Remember what `win` showed: whole lines, and how far into a partial one. */
-function recordWin(tasks: TaskRegistry, id: string, stream: ProcessStream, win: Win): void {
-  if (win.lastComplete > 0) tasks.noteShown(id, stream, win.lastComplete);
+function recordWin(mem: LineMemory, win: Win): void {
+  if (win.lastComplete > 0) mem.noteShown(win.lastComplete);
   if (win.partial !== undefined && win.partialPos !== undefined) {
-    tasks.notePartialSeen(id, stream, win.partial, win.partialPos, win.partialFromStart === true);
+    mem.notePartialSeen(win.partial, win.partialPos, win.partialFromStart === true);
   }
 }
 
@@ -653,11 +708,12 @@ export function readProcess(tasks: TaskRegistry | undefined, req: ProcessReadReq
   const partialLine = running && log.partial;
 
   try {
-    const rest = restBefore(tasks, req.id, req.stream, log, from, req.maxChars * 4);
+    const mem = tasks.memory(req.id, req.stream)!;
+    const rest = restBefore(mem, log, from, req.maxChars * 4);
     // Only a negative offset can jump past unread lines (X-69); a positive one
     // names its line, so whatever it skips was skipped on purpose.
     const skipped =
-      req.offset !== undefined && req.offset < 0 ? skippedNote(tasks, req.id, req.stream, from, rest !== undefined) : "";
+      req.offset !== undefined && req.offset < 0 ? skippedNote(mem, from, rest !== undefined) : "";
     if (total === 0 && !partialLine) {
       return { content: running ? `[no output yet · running]` : `[no output · ${state}]` };
     }
@@ -691,12 +747,65 @@ export function readProcess(tasks: TaskRegistry | undefined, req: ProcessReadReq
     } else {
       footer = `[${win.parts.join(", then ")} · ${state}${moreOf(win, next, running, total)}]`;
     }
-    recordWin(tasks, req.id, req.stream, win);
+    recordWin(mem, win);
     const body = win.body.join("\n");
     return { content: skipped + (body === "" ? footer : `${body}\n${footer}`) };
   } catch (e) {
     return err(`read failed: ${(e as Error).message}`);
   }
+}
+
+/**
+ * A plain read (no `wait`/`until`/`iuntil`) with `offset` or `limit` of a file
+ * this conversation has waited on (X-69b review R1/R2). It reads like any
+ * plain file read — "[lines 3-9 of 12 — continue with offset 10]", the last
+ * line counted even with no newline yet — with what the wait rules add so an
+ * offset a wait offered keeps its meaning: the unseen rest of a line shown in
+ * part leads, marked "[line K, continued]"; the offer after a line still being
+ * written says it picks up that line's rest; a negative offset that jumps past
+ * unread lines says so. What it shows is remembered as a wait's window is.
+ */
+export function readFollowedPlain(
+  log: FollowLog,
+  mem: LineMemory,
+  near: (line: number) => Cursor | undefined,
+  req: { offset?: number; limit?: number; maxChars: number },
+  label: string,
+): ToolResult {
+  const N = log.lines;
+  // A plain read counts the last line whether or not its newline has come.
+  const T = N + (log.partial ? 1 : 0);
+  let from = req.offset ?? 1;
+  if (from < 0) from = Math.max(1, T + from + 1);
+  const rest = restBefore(mem, log, from, req.maxChars * 4);
+  const skipped = req.offset !== undefined && req.offset < 0 ? skippedNote(mem, from, rest !== undefined) : "";
+  if (T === 0) return { content: `[${label} is empty — 0 lines]` };
+  // The line after the last is an offset a wait offers: "nothing yet", not
+  // an error — the plain refusal is for an offset further on. Past a line
+  // shown in part, its rest comes first (below).
+  if (from === T + 1 && !rest) return { content: `${skipped}[nothing after line ${T} yet — continue with offset ${from}]` };
+  if (from > T + 1) return err(`offset ${req.offset} is past the end of ${label} (${T} lines)`);
+  const win = windowOf(log, from, req.limit, req.maxChars, rest, near(from), true);
+  const body = [...win.body];
+  // A rest that is empty — the newline came right after the part shown —
+  // still leads, so the line's end is never left unsaid.
+  if (rest && rest.complete && rest.raw.length === 0 && win.restShown) body.unshift(restLine(rest.line, ""));
+  if (body.length === 0) {
+    const L = rest?.line ?? from;
+    return {
+      content: `${skipped}[nothing new on line ${L} since your last read — continue with offset ${from}${rest ? ` (${PICKS_UP} the rest of line ${L})` : ""}]`,
+    };
+  }
+  const A = win.restShown ? from - 1 : from;
+  const B = win.partial ?? win.lastComplete;
+  const more =
+    win.partial !== undefined
+      ? ` — continue with offset ${win.partial + 1} (${PICKS_UP} the rest of line ${win.partial})`
+      : B < T
+        ? ` — continue with offset ${B + 1}`
+        : "";
+  recordWin(mem, win);
+  return { content: `${skipped}${body.join("\n")}\n[lines ${A}-${B} of ${T}${more}]` };
 }
 
 /**
@@ -706,8 +815,8 @@ export function readProcess(tasks: TaskRegistry | undefined, req: ProcessReadReq
  * in part whose rest this read carries counts as seen. The footer's offset
  * stays the cursor; this only says when a tail read jumped over output.
  */
-function skippedNote(tasks: TaskRegistry, id: string, stream: ProcessStream, from: number, carriesRest: boolean): string {
-  const seen = Math.max(tasks.lastShown(id, stream), carriesRest ? from - 1 : 0);
+function skippedNote(mem: LineMemory, from: number, carriesRest: boolean): string {
+  const seen = Math.max(mem.lastShown(), carriesRest ? from - 1 : 0);
   if (seen === 0 || from <= seen + 1) return "";
   const range = lineRange(seen + 1, from - 1);
   return `[${range} since your last read ${from - 1 === seen + 1 ? "was" : "were"} not shown]\n`;
@@ -791,12 +900,87 @@ export interface ProcessWaitRequest extends ProcessReadRequest {
   patterns: WaitPattern[];
 }
 
+/** A wait's terms, whatever it waits on (X-69). */
+export interface WaitRequest {
+  /** 1-based; negative counts from the end, settled once when the wait begins. */
+  offset?: number;
+  limit?: number;
+  maxChars: number;
+  /** Milliseconds, or no deadline. 0 is one check. */
+  waitMs: number | "forever";
+  /** The wait as asked for, when `waitMs` is what is left of it (X-69b: a
+   *  file that appeared partway through) — the timeout footer names this. */
+  askedMs?: number;
+  /** Empty: wait for new lines. Either one matching ends the wait. */
+  patterns: WaitPattern[];
+  /** "logs/app.log appeared after 12s" (X-69b): said in the footer. */
+  appeared?: string;
+}
+
+/** Why a file stopped being the one the wait began on (X-69b). */
+export type GoneWhy = "replaced" | "deleted";
+
+/** What a source reports while a wait watches it (X-69, X-69b). */
+export interface SourceEvents {
+  /** New bytes are in `log()`. */
+  output(): void;
+  /** No more output will come (a process). */
+  ended(): void;
+  /** The file was truncated, replaced or deleted: its lines are not the ones
+   *  the wait was counting. The source has already reset its memory. */
+  gone(why: GoneWhy): void;
+  /** The wait cannot go on (a file that turned out to be binary): this result. */
+  refuse(result: ToolResult): void;
+}
+
+/**
+ * A growing log a wait can follow (X-69): a process stream, or a file
+ * (X-69b). The scanning, matching, windows, continuation and footers are the
+ * same for both; what differs — how a change is noticed, what ends it, the
+ * state word in the footer — lives here.
+ */
+export interface FollowSource {
+  /** "process p3", "process p3 (stderr)", "logs/app.log" — in footers. */
+  label: string;
+  /** The log as it stands now. */
+  log(): FollowLog | undefined;
+  /** The footer's state word ("running", "exited 1"); none for a file. */
+  state(log: FollowLog): string | undefined;
+  /** What reads have shown of it (the skipped-lines note, the rest of a line
+   *  shown in part). */
+  memory: LineMemory;
+  /** A known line start at or before `line`, so a read need not begin at
+   *  byte 0 — or undefined. */
+  near(line: number): Cursor | undefined;
+  /** The error when `log()` has nothing. */
+  missing(): ToolResult;
+  /** "it picks up" — see {@link moreOf}. */
+  picksUp: string;
+  /** Start listening; returns the undo. */
+  watch(on: SourceEvents): () => void;
+  /** A read that failed mid-wait, as the agent should hear it. */
+  failure(e: unknown): ToolResult;
+  /** One last look before a wait times out (X-69b review R3): a polled
+   *  source brings `log()` up to date, without `output()`, so output that
+   *  came after its last check is counted. A process is always up to date. */
+  lastLook?(): Promise<void>;
+}
+
+/** A footer's " · running" — or nothing, for a source with no state word. */
+function dot(state: string | undefined): string {
+  return state ? ` · ${state}` : "";
+}
+
 /** The burst settle (X-69 *Bursts*): after the first new line, return once
  *  output pauses for `settleMs`, or `settleCapMs` after that first line for a
  *  stream that never pauses. Injectable so tests don't wait on real seconds. */
 export interface WaitTiming {
   settleMs: number;
   settleCapMs: number;
+  /** How often a watched file is checked for change (X-69b); default
+   *  `FILE_POLL_MS` (file-follow.ts). A process needs none: the registry
+   *  calls out. */
+  pollMs?: number;
 }
 export const WAIT_TIMING: WaitTiming = { settleMs: 300, settleCapMs: 2000 };
 
@@ -805,7 +989,7 @@ export const WAIT_TIMING: WaitTiming = { settleMs: 300, settleCapMs: 2000 };
 const MAX_TIMER_MS = 2 ** 31 - 1;
 
 /** Where the next untested line starts: byte `pos` is the start of line `line`. */
-interface Cursor {
+export interface Cursor {
   pos: number;
   line: number;
 }
@@ -814,8 +998,8 @@ interface Cursor {
  *  and testing run near 20 ms a MB, so a search from line 1 of a big log
  *  would otherwise hold the server — Stop, the UI, other conversations — for
  *  seconds, and a wait could not be cut short. */
-const YIELD_BYTES = 1024 * 1024;
-const yieldNow = (): Promise<void> => new Promise((r) => setImmediate(r));
+export const YIELD_BYTES = 1024 * 1024;
+export const yieldNow = (): Promise<void> => new Promise((r) => setImmediate(r));
 
 /**
  * Walk the complete lines of `file` from `cur` to its current end. Lines from
@@ -836,6 +1020,7 @@ async function walk(
   byteCap: number,
   each: (line: number, text: string, cut: boolean, tail: LineTail | undefined, start: number) => boolean,
   alive: () => boolean = () => true,
+  limit?: number,
 ): Promise<boolean> {
   let pending: Buffer[] = [];
   let pendingBytes = 0;
@@ -849,7 +1034,7 @@ async function walk(
   };
   const fd = fs.openSync(file, "r");
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = endOf(fd, limit);
     const buf = Buffer.alloc(CHUNK);
     let pos = cur.pos;
     let unyielded = 0;
@@ -896,10 +1081,10 @@ async function walk(
 
 /** The bytes from `pos` to the end of `file` — the line still being written —
  *  at most `byteCap` of them; `cut` when there were more. */
-function readTailCut(file: string, pos: number, byteCap: number): { text: string; cut: boolean; raw: Buffer; tail?: LineTail } {
+function readTailCut(file: string, pos: number, byteCap: number, limit?: number): { text: string; cut: boolean; raw: Buffer; tail?: LineTail } {
   const fd = fs.openSync(file, "r");
   try {
-    const size = fs.fstatSync(fd).size;
+    const size = endOf(fd, limit);
     const len = Math.max(0, Math.min(size - pos, byteCap));
     if (len === 0) return { text: "", cut: false, raw: Buffer.alloc(0) };
     const buf = Buffer.alloc(len);
@@ -919,16 +1104,24 @@ function readTailCut(file: string, pos: number, byteCap: number): { text: string
  * `near`: a line start the search already knows (review R6), so the walk need
  * not begin at byte 0 of a log that may be gigabytes.
  */
-async function tailWindow(file: string, a: number, b: number, budget: number, byteCap: number, near?: Cursor): Promise<string[]> {
+async function tailWindow(file: string, a: number, b: number, budget: number, byteCap: number, near?: Cursor, limit?: number): Promise<string[]> {
   const kept: string[] = [];
   let chars = 0;
   if (b < a || budget <= 0) return kept;
-  await walk(file, near && near.line <= a ? { ...near } : { pos: 0, line: 1 }, a, byteCap, (line, text) => {
-    kept.push(text);
-    chars += text.length + 1;
-    while (kept.length > 0 && chars > budget) chars -= kept.shift()!.length + 1;
-    return line >= b;
-  });
+  await walk(
+    file,
+    near && near.line <= a ? { ...near } : { pos: 0, line: 1 },
+    a,
+    byteCap,
+    (line, text) => {
+      kept.push(text);
+      chars += text.length + 1;
+      while (kept.length > 0 && chars > budget) chars -= kept.shift()!.length + 1;
+      return line >= b;
+    },
+    undefined,
+    limit,
+  );
   return kept;
 }
 
@@ -938,7 +1131,7 @@ function showPattern(p: WaitPattern): string {
 }
 
 /** A wait's length the way it was asked for: "0.5s", "60s", "2m 00s". */
-function showWait(ms: number): string {
+export function showWait(ms: number): string {
   return ms < 60_000 ? `${Number((ms / 1000).toFixed(3))}s` : formatDuration(ms);
 }
 
@@ -965,7 +1158,10 @@ type WaitEnd =
   | { kind: "ended" }
   | { kind: "timeout" }
   | { kind: "inbound"; from: string }
-  | { kind: "stop" };
+  | { kind: "stop" }
+  /** A watched file changed under the wait (X-69b). */
+  | { kind: "gone"; why: GoneWhy }
+  | { kind: "refused"; result: ToolResult };
 
 /**
  * `read_file(process:, wait | until | iuntil)` (X-69). Resolves when the wait
@@ -980,15 +1176,68 @@ export function waitProcess(
 ): Promise<ToolResult> {
   const view = tasks?.get(req.id);
   if (!tasks || !view) return Promise.resolve(err(`No process "${req.id}" in this conversation. ${readableList(tasks)}`));
-  const log0 = tasks.log(req.id, req.stream);
-  if (!log0) return Promise.resolve(err(`Process ${req.id} has no output to read: ${describeState(view)}.`));
+  if (!tasks.log(req.id, req.stream)) return Promise.resolve(err(`Process ${req.id} has no output to read: ${describeState(view)}.`));
   const reg = tasks;
   const id = req.id;
-  const label = req.stream === "combined" ? `process ${id}` : `process ${id} (${req.stream})`;
+  const source: FollowSource = {
+    label: req.stream === "combined" ? `process ${id}` : `process ${id} (${req.stream})`,
+    log: () => reg.log(id, req.stream),
+    state: (log) => describeState((log as ProcessLog).view),
+    memory: reg.memory(id, req.stream)!,
+    near: () => undefined,
+    missing: () => err(`Process ${id} has no output to read: ${describeState(reg.get(id) ?? view)}.`),
+    picksUp: PICKS_UP,
+    watch: (on) => {
+      // This wait reports the process's end itself; its notice would repeat it.
+      const undo = [
+        reg.holdNotice(id),
+        reg.onOutput(id, on.output),
+        reg.onEvent((e) => {
+          if (e.type === "task-end" && e.task.id === id) on.ended();
+        }),
+      ];
+      return () => {
+        for (const u of undo) {
+          try {
+            u();
+          } catch {
+            /* best effort: a failed unsubscribe must not cost the result */
+          }
+        }
+      };
+    },
+    /** A read that failed still says how the process stands: if it ended
+     *  while held, the Session dropped its notice, and this is the only word
+     *  of the end the agent gets (review R1). */
+    failure: (e) => {
+      const v = reg.get(id);
+      const ended = v && v.status !== "running" ? `process ${id} ended (${describeState(v)}) while waiting, but ` : "";
+      return err(`${ended}read failed: ${(e as Error).message}`);
+    },
+  };
+  return waitOn(source, req, interrupts, timing);
+}
+
+/**
+ * A wait on any {@link FollowSource} (X-69): a process's output, or a file
+ * being appended to (X-69b). Resolves when the wait ends, for whichever reason
+ * comes first, with the window and a footer that says why and where to
+ * continue.
+ */
+export function waitOn(
+  src: FollowSource,
+  req: WaitRequest,
+  interrupts?: ToolInterrupts,
+  timing: WaitTiming = WAIT_TIMING,
+): Promise<ToolResult> {
+  const log0 = src.log();
+  if (!log0) return Promise.resolve(src.missing());
+  const mem = src.memory;
+  const label = src.label;
   const searching = req.patterns.length > 0;
   const total0 = log0.ended ? log0.lines + (log0.partial ? 1 : 0) : log0.lines;
   const byteCap = req.maxChars * 4;
-  const seen0 = seenPartly(reg, id, req.stream);
+  const seen0 = seenPartly(mem);
 
   // Where "new" starts (X-69 *Where "new" starts*), settled once, here: a
   // negative offset does not move as output grows. A bare wait starts after
@@ -1000,7 +1249,7 @@ export function waitProcess(
     from = searching ? 1 : !log0.ended && log0.partial && seen0?.line === log0.lines + 1 ? log0.lines + 2 : total0 + 1;
   } else if (req.offset < 0) from = Math.max(1, total0 + req.offset + 1);
   else from = req.offset;
-  let rest = restBefore(reg, id, req.stream, log0, from, byteCap);
+  let rest = restBefore(mem, log0, from, byteCap);
   const restFrom = rest ? seen0!.pos : 0;
   // The furthest a wait may start: the next line to come — past a line still
   // being written only when a read showed part of it (its rest comes first).
@@ -1009,12 +1258,12 @@ export function waitProcess(
     return Promise.resolve(
       err(
         `offset ${req.offset} is past the end of ${label} (${lineCount(total0, log0.ended ? "line" : "complete line")}` +
-          `${log0.ended ? "" : " so far"} · ${describeState(log0.view)}) — a wait starts at an existing line or ` +
+          `${log0.ended ? "" : " so far"}${dot(src.state(log0))}) — a wait starts at an existing line or ` +
           `the next one to come (offset ${furthest}); waiting for a line beyond that is not supported`,
       ),
     );
   }
-  const skipped = req.offset !== undefined && req.offset < 0 ? skippedNote(reg, id, req.stream, from, rest !== undefined) : "";
+  const skipped = req.offset !== undefined && req.offset < 0 ? skippedNote(mem, from, rest !== undefined) : "";
 
   return new Promise<ToolResult>((resolve) => {
     let done = false;
@@ -1023,7 +1272,7 @@ export function waitProcess(
     // of line `from − 1`, if carried, has finished — and the lines searched
     // only in their first `byteCap` bytes (review R2: say so, never claim a
     // clean miss over text that was never looked at).
-    let cur: Cursor | undefined = rest ? undefined : { pos: 0, line: 1 };
+    let cur: Cursor | undefined = rest ? undefined : (src.near(from) ?? { pos: 0, line: 1 });
     let restTested = false;
     // Where some recent tested lines start (every 64th), so the window before
     // a match is read from near it rather than from byte 0 (review R6). Only
@@ -1035,6 +1284,9 @@ export function waitProcess(
     let busy = false;
     let again = false;
     let endSeen = false;
+    // The time is up, and a last search pass decides between a match and
+    // "timed out" (a polled source, X-69b review R3).
+    let deadlinePassed = false;
     // A match a pass has found: it is the answer even if Stop or a message
     // lands before that pass hands it over, or the footer would claim a clean
     // miss over the very line that matched.
@@ -1062,16 +1314,11 @@ export function waitProcess(
       for (const t of [quiet, deadline, cap]) if (t) clearTimeout(t);
       return true;
     };
-    /** A read that failed still says how the process stands: if it ended
-     *  while held, the Session dropped its notice, and this is the only word
-     *  of the end the agent gets (review R1). */
-    const failure = (e: unknown): ToolResult => {
-      const v = reg.get(id);
-      const ended = v && v.status !== "running" ? `process ${id} ended (${describeState(v)}) while waiting, but ` : "";
-      return err(`${ended}read failed: ${(e as Error).message}`);
-    };
+    const failure = (e: unknown): ToolResult => src.failure(e);
     const finish = (end0: WaitEnd): void => {
-      const end = found ?? end0;
+      // A file that changed under the wait wins even over a match: the line
+      // matched may no longer be there, and its numbering has restarted.
+      const end = end0.kind === "gone" || end0.kind === "refused" ? end0 : (found ?? end0);
       if (!release()) return;
       render(end).then(resolve, (e: unknown) => resolve(failure(e)));
     };
@@ -1081,16 +1328,16 @@ export function waitProcess(
 
     /** Re-read the carried rest while its line is unfinished; once it is,
      *  the lines after it can be walked. */
-    const refreshRest = (log: ProcessLog): void => {
+    const refreshRest = (log: FollowLog): void => {
       if (!rest || (rest.complete && cur)) return;
-      if (!rest.complete) rest = readRest(log.file, restFrom, from - 1, log.ended, byteCap);
+      if (!rest.complete) rest = readRest(log.file, restFrom, from - 1, log.ended, byteCap, log.size);
       if (rest.complete && rest.nextPos !== undefined) cur = { pos: rest.nextPos, line: from };
     };
 
     /** Test lines as far as the log has got; the end it found, if any. Gives
      *  up early, finding nothing, once the wait has ended another way. */
     const search = async (): Promise<WaitEnd | undefined> => {
-      const log = reg.log(id, req.stream);
+      const log = src.log();
       if (!log) return undefined;
       let hit: WaitEnd | undefined;
       const test = (
@@ -1161,6 +1408,7 @@ export function waitProcess(
             return false;
           },
           () => !done && !interrupts?.stop.aborted,
+          log.size,
         );
         if (done || interrupts?.stop.aborted) return undefined;
       }
@@ -1168,9 +1416,9 @@ export function waitProcess(
       // The bytes after the last `\n`: a prompt waiting for input, while
       // running; once ended, simply the last line. `log` may be stale after a
       // paused walk: read the counts again.
-      const now = reg.log(id, req.stream) ?? log;
+      const now = src.log() ?? log;
       if (now.partial && cur.line === now.lines + 1 && cur.line >= from) {
-        const t = readTailCut(now.file, cur.pos, byteCap);
+        const t = readTailCut(now.file, cur.pos, byteCap, now.size);
         partialCut = t.tail?.middle ? cur.line : undefined;
         if (!testRaw(cur.line, t.raw, now.ended && !t.cut, !now.ended, t.cut, false, cur.pos) && t.tail) {
           testRaw(cur.line, t.tail.raw, now.ended, !now.ended, t.cut, false, t.tail.start, true);
@@ -1197,6 +1445,7 @@ export function waitProcess(
             if (hit) return finish(hit);
           } while (again);
           if (endSeen) return finish({ kind: "ended" });
+          if (deadlinePassed) return finish({ kind: "timeout" });
           first?.();
         } catch (e) {
           fail(e);
@@ -1209,7 +1458,7 @@ export function waitProcess(
     /** Has new output appeared (no pattern)? The carried rest growing counts:
      *  it is the reply the agent has not seen. */
     const hasNew = (): boolean => {
-      const log = reg.log(id, req.stream);
+      const log = src.log();
       if (!log) return false;
       refreshRest(log);
       if (rest && settled(rest.raw, rest.complete && !rest.cut).length > 0) return true;
@@ -1218,36 +1467,51 @@ export function waitProcess(
     };
 
     const render = async (end: WaitEnd): Promise<ToolResult> => {
-      const log = reg.log(id, req.stream);
-      if (!log) return err(`Process ${id} has no output to read: ${describeState(reg.get(id) ?? view)}.`);
+      // A file that changed under the wait: nothing of it is shown (X-69b).
+      if (end.kind === "gone") return { content: skipped + `[${cause(end, undefined, false)}]` };
+      if (end.kind === "refused") return end.result;
+      const log = src.log();
+      if (!log) return src.missing();
       // The carried rest as it stands now.
-      if (rest && !rest.complete) rest = readRest(log.file, restFrom, from - 1, log.ended, byteCap);
+      if (rest && !rest.complete) rest = readRest(log.file, restFrom, from - 1, log.ended, byteCap, log.size);
       const out = searching ? await renderSearch(end, log) : renderNew(end, log);
       return { ...out, content: skipped + out.content };
     };
 
     /** "process ended (exited 1)" / "timed out after 60s" / … — the cause. */
-    const cause = (end: WaitEnd, state: string, endedAtStart: boolean): string => {
+    const cause = (end: WaitEnd, state: string | undefined, endedAtStart: boolean): string => {
+      // A file that appeared partway through says when (X-69b).
+      const appeared = req.appeared ? `; ${req.appeared}` : "";
       switch (end.kind) {
         case "ended":
           return endedAtStart ? `process has ended (${state})` : `process ended (${state}) while waiting`;
-        case "timeout":
-          return req.waitMs === 0 ? "checked once" : `timed out after ${showWait(req.waitMs === "forever" ? 0 : req.waitMs)}`;
+        case "timeout": {
+          const asked = req.askedMs ?? req.waitMs;
+          return (asked === 0 ? "checked once" : `timed out after ${showWait(asked === "forever" ? 0 : asked)}`) + appeared;
+        }
         case "inbound":
-          return `interrupted: a message arrived from ${end.from}`;
+          return `interrupted: a message arrived from ${end.from}${appeared}`;
         case "stop":
-          return "stopped: Stop was pressed while waiting";
+          return `stopped: Stop was pressed while waiting${appeared}`;
         case "new":
-          return "new output";
+          return `new output${appeared}`;
         case "match":
-          return end.rest
-            ? `matched ${showPattern(end.pattern)} in the rest of line ${n(end.line)}`
-            : `matched ${showPattern(end.pattern)} at line ${n(end.line)}${end.partial ? " (still being written)" : ""}`;
+          return (
+            (end.rest
+              ? `matched ${showPattern(end.pattern)} in the rest of line ${n(end.line)}`
+              : `matched ${showPattern(end.pattern)} at line ${n(end.line)}${end.partial ? " (still being written)" : ""}`) + appeared
+          );
+        case "gone":
+          return end.why === "deleted"
+            ? `${label} was deleted (or moved away) while waiting`
+            : `${label} was truncated or replaced — line numbers restarted; continue with offset 1`;
+        case "refused":
+          return end.result.content;
       }
     };
 
-    const renderSearch = async (end: WaitEnd, log: ProcessLog): Promise<ToolResult> => {
-      const state = describeState(log.view);
+    const renderSearch = async (end: WaitEnd, log: FollowLog): Promise<ToolResult> => {
+      const state = src.state(log);
       const running = !log.ended;
       const total = running ? log.lines : log.lines + (log.partial ? 1 : 0);
       const soFar = running ? " so far" : "";
@@ -1328,15 +1592,15 @@ export function waitProcess(
         // Still open for the agent: being written, or shown only in part.
         const open = end.partial || shownInPart;
         const openNote = end.partial ? (shownInPart ? "still being written; shown in part" : "still being written") : "in part";
-        const moreOpen = ` — continue with offset ${L + 1} (it picks up the rest of line ${n(L)})`;
+        const moreOpen = ` — continue with offset ${L + 1} (${src.picksUp} the rest of line ${n(L)})`;
         if (end.rest) {
           // The match is in what finished (or is finishing) the line the agent
           // saw part of: show just that rest.
           const range = `the rest of line ${n(L)}${open ? ` (${openNote})` : ""}`;
           const more = open ? moreOpen : running || L < total ? ` — continue with offset ${L + 1}` : "";
-          if (open && seenPos !== undefined) reg.notePartialSeen(id, req.stream, L, seenPos);
-          else reg.noteShown(id, req.stream, L);
-          return { content: `${restLine(L, shownMatch)}\n[${range} · ${state} · ${cause(end, state, false)}${headNote}${more}]` };
+          if (open && seenPos !== undefined) mem.notePartialSeen(L, seenPos);
+          else mem.noteShown(L);
+          return { content: `${restLine(L, shownMatch)}\n[${range}${dot(state)} · ${cause(end, state, false)}${headNote}${more}]` };
         }
         // `limit` is "this many lines ending at the match", never reaching back
         // before the start point; without it the window runs from the start
@@ -1353,7 +1617,10 @@ export function waitProcess(
             break;
           }
         }
-        const before = await tailWindow(log.file, a, L - 1, budget, byteCap, near);
+        // Or a line start the source knows (a watched file's), if nearer.
+        const known = src.near(a);
+        if (known && (!near || known.line > near.line)) near = known;
+        const before = await tailWindow(log.file, a, L - 1, budget, byteCap, near, log.size);
         const first = L - before.length;
         // The carried rest of line `from − 1` leads, when nothing between it
         // and the match was dropped and it fits whole.
@@ -1363,7 +1630,11 @@ export function waitProcess(
           restText !== undefined && !rest!.cut && start === from && first === start && restText.length + 1 <= budget - used;
         const body = [...(showRest ? [restText!] : []), ...before, shownMatch].join("\n");
         const parts: string[] = [];
+        // A carried line whose newline came right after the part shown says
+        // so, as a bare wait's window does (review R3).
+        const restEnded = rest !== undefined && rest.complete && rest.raw.length === 0;
         if (showRest) parts.push(`the rest of line ${n(from - 1)}`);
+        else if (restEnded && start === from && first === start) parts.push(`line ${n(from - 1)} ended`);
         const lastWhole = open ? L - 1 : L;
         if (lastWhole >= first) parts.push(`${lineRange(first, lastWhole)} of ${n(total)}${soFar}`);
         if (open) parts.push(`line ${n(L)} (${openNote})`);
@@ -1374,10 +1645,10 @@ export function waitProcess(
         const dropped = notShown.length > 0 ? ` · ${notShown.join(" and ")} not shown` : "";
         const more = open ? moreOpen : running || L < total ? ` — continue with offset ${L + 1}` : "";
         // Only what was shown is remembered (review R3/R4).
-        if (lastWhole >= first) reg.noteShown(id, req.stream, lastWhole);
-        else if (showRest) reg.noteShown(id, req.stream, from - 1);
-        if (open && seenPos !== undefined) reg.notePartialSeen(id, req.stream, L, seenPos, fromStart);
-        return { content: `${body}\n[${parts.join(", then ")} · ${state} · ${cause(end, state, false)}${dropped}${headNote}${more}]` };
+        if (lastWhole >= first) mem.noteShown(lastWhole);
+        else if (showRest) mem.noteShown(from - 1);
+        if (open && seenPos !== undefined) mem.notePartialSeen(L, seenPos, fromStart);
+        return { content: `${body}\n[${parts.join(", then ")}${dot(state)} · ${cause(end, state, false)}${dropped}${headNote}${more}]` };
       }
       // No match: the footer alone — never the log it searched (X-69).
       const next = cur ? Math.max(cur.line, from) : from;
@@ -1385,6 +1656,8 @@ export function waitProcess(
       const what = req.patterns.map(showPattern).join(" or ");
       const yet = running ? " yet" : "";
       const restPart = rest && rest.raw.length > 0 ? `the rest of line ${n(from - 1)}` : "";
+      // The carried line ended with nothing after the part shown (review R3).
+      const endedNote = rest && rest.complete && rest.raw.length === 0 ? `; line ${n(from - 1)} ended` : "";
       const linesPart = searched >= from ? lineRange(from, searched) : "";
       const scope =
         restPart || linesPart
@@ -1403,30 +1676,30 @@ export function waitProcess(
       const head = cause(end, state, endedAtStart);
       if (!running) {
         // The state is in the cause when that is the end; else say it.
-        const tailState = end.kind === "ended" ? "" : ` · ${state}`;
-        return { content: `[${head} — ${scope}${capNote}${tailState}]` };
+        const tailState = end.kind === "ended" ? "" : dot(state);
+        return { content: `[${head} — ${scope}${capNote}${endedNote}${tailState}]` };
       }
-      return { content: `[${head} — ${scope}${capNote} · ${lineCount(total)}${soFar} · ${state} — continue with offset ${next}]` };
+      return { content: `[${head} — ${scope}${capNote}${endedNote} · ${lineCount(total)}${soFar}${dot(state)} — continue with offset ${next}]` };
     };
 
-    const renderNew = (end: WaitEnd, log: ProcessLog): ToolResult => {
-      const state = describeState(log.view);
+    const renderNew = (end: WaitEnd, log: FollowLog): ToolResult => {
+      const state = src.state(log);
       const running = !log.ended;
       const total = running ? log.lines : log.lines + (log.partial ? 1 : 0);
       const endedAtStart = log0.ended;
       const head = end.kind === "ended" && endedAtStart ? `process has ended (${state}); no new lines will come` : cause(end, state, false);
-      const began = !defaultStart
+      const began = !defaultStart || req.appeared
         ? ""
         : rest
           ? ` — waited for output after the part of line ${n(from - 1)} already shown`
           : ` — waited for lines after ${n(from - 1)}, the end when the wait began`;
-      const win = windowOf(log, from, req.limit, req.maxChars, rest);
+      const win = windowOf(log, from, req.limit, req.maxChars, rest, src.near(from));
       const next = nextOf(win, from);
-      recordWin(reg, id, req.stream, win);
+      recordWin(mem, win);
       const body = win.body.join("\n");
       if (win.restShown || win.linesShown > 0) {
         const what = end.kind === "ended" ? head : `${head}${began}`;
-        const footer = `[${win.parts.join(", then ")} · ${state} · ${what}${moreOf(win, next, running, total)}]`;
+        const footer = `[${win.parts.join(", then ")}${dot(state)} · ${what}${moreOf(win, next, running, total, src.picksUp)}]`;
         return { content: body === "" ? footer : `${body}\n${footer}` };
       }
       // Nothing new. A line being written is shown, as a plain read shows it:
@@ -1437,7 +1710,7 @@ export function waitProcess(
           : rest
             ? `no new output after the part of line ${n(from - 1)} already shown`
             : `no new lines after line ${n(from - 1)}`;
-      const where = defaultStart && from > 1 && !rest ? `${after} (the end when the wait began)` : after;
+      const where = defaultStart && from > 1 && !rest && !req.appeared ? `${after} (the end when the wait began)` : after;
       let footer: string;
       if (!running) {
         footer =
@@ -1446,7 +1719,7 @@ export function waitProcess(
             : `[${head} — ${where}]`;
       } else {
         const partialNote = win.partial !== undefined ? `; line ${n(win.partial)} (above) is still being written` : "";
-        footer = `[${head} — ${where}${partialNote} · ${state}${moreOf(win, next, true, total)}]`;
+        footer = `[${head} — ${where}${partialNote}${dot(state)}${moreOf(win, next, true, total, src.picksUp)}]`;
       }
       return { content: body === "" ? footer : `${body}\n${footer}` };
     };
@@ -1477,27 +1750,41 @@ export function waitProcess(
       if (quiet) clearTimeout(quiet);
       quiet = setTimeout(() => finish({ kind: "new" }), timing.settleMs);
     };
-    const watch = (): void => {
-      // This wait reports the process's end itself; its notice would repeat it.
-      undo.push(reg.holdNotice(id));
-      undo.push(
-        reg.onOutput(id, () => {
+    /** The deadline: a polled source looks once more first, so output that
+     *  arrived since its last check is not reported as "no new lines". */
+    const timeUp = (): void => {
+      if (!src.lastLook) return finish({ kind: "timeout" });
+      src.lastLook().then(
+        () => {
           if (done) return;
-          try {
-            if (searching) pump();
-            else if (hasNew()) settle();
-          } catch (e) {
-            fail(e);
-          }
-        }),
-      );
-      undo.push(
-        reg.onEvent((e) => {
-          if (e.type !== "task-end" || e.task.id !== id || done) return;
-          // The last unterminated line counts now: it may be the match.
-          if (!searching) return finish({ kind: "ended" });
-          endSeen = true;
+          if (!searching) return finish(hasNew() ? { kind: "new" } : { kind: "timeout" });
+          deadlinePassed = true;
           pump();
+        },
+        (e: unknown) => fail(e),
+      );
+    };
+    const watch = (): void => {
+      undo.push(
+        src.watch({
+          output: () => {
+            if (done) return;
+            try {
+              if (searching) pump();
+              else if (hasNew()) settle();
+            } catch (e) {
+              fail(e);
+            }
+          },
+          ended: () => {
+            if (done) return;
+            // The last unterminated line counts now: it may be the match.
+            if (!searching) return finish({ kind: "ended" });
+            endSeen = true;
+            pump();
+          },
+          gone: (why) => finish({ kind: "gone", why }),
+          refuse: (result) => finish({ kind: "refused", result }),
         }),
       );
       if (interrupts) {
@@ -1512,7 +1799,7 @@ export function waitProcess(
         const arm = (): void => {
           const step = Math.min(left, MAX_TIMER_MS);
           left -= step;
-          deadline = setTimeout(() => (left > 0 ? arm() : finish({ kind: "timeout" })), step);
+          deadline = setTimeout(() => (left > 0 ? arm() : timeUp()), step);
         };
         arm();
       }

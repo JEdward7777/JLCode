@@ -33,6 +33,7 @@ import ansiRegex from "ansi-regex";
 import { TaskRegistry } from "../src/tools/task-registry";
 import { ProcessStore } from "../src/tools/process-store";
 import { readProcess, waitProcess, type WaitPattern } from "../src/tools/process-read";
+import { generate, logLines, matchesFrom, parse, parseBudgets, rng, FUZZ_TIMEOUT_MS, PATTERNS, type Have } from "./helpers/follow-fuzz";
 
 let data: string;
 let store: ProcessStore;
@@ -60,149 +61,6 @@ function fakeChild(): ChildProcess {
     signalCode: null,
     kill: () => true,
   }) as unknown as ChildProcess;
-}
-
-/** A small LCG: the same seed, the same run. */
-function rng(seed: number) {
-  let s = seed >>> 0 || 1;
-  const next = (): number => {
-    s = (Math.imul(s, 1103515245) + 12345) >>> 0;
-    return (s >>> 1) / 0x7fffffff;
-  };
-  return { next, int: (k: number) => Math.floor(next() * k), pick: <T>(a: T[]): T => a[Math.floor(next() * a.length)]! };
-}
-
-const ATOMS: (string | Buffer)[] = [
-  "a", "bc", "é", "█", "😀", "\x1b[1m", "\x1b[0m", "\x1b[31m", "\r", " ", "xyz", "ok", "\r\n", "Password: ", "[y/N] ", "Error: disk full",
-  // Invalid UTF-8 (review R6): a Latin-1 byte and a character cut after two
-  // of its three bytes, each right before a newline; an overlong, an encoded
-  // surrogate, and a byte that is never a lead — several U+FFFD each.
-  Buffer.from([0xe9, 0x0a]), Buffer.from([0xe2, 0x96, 0x0a]), Buffer.from([0xe0, 0x80, 0x80]), Buffer.from([0xed, 0xa0, 0x80]), Buffer.from([0xf5, 0x41]),
-];
-const PATTERNS = ["Password: $", "y/N", "ok", "é", "😀", "xyz$", "Error", "disk full", "^a", "Proceed\\?"];
-
-/** The output, as chunks split at arbitrary bytes (characters split too). */
-function generate(r: ReturnType<typeof rng>, byteCap: number): Buffer[] {
-  const parts: Buffer[] = [];
-  const n = 15 + r.int(25);
-  for (let i = 0; i < n; i++) {
-    let s = "";
-    if (r.next() < 0.08) {
-      // A long coloured line ending in a prompt: excerpts around a match go
-      // through the colour codes (review R5 item 3).
-      const words = 20 + r.int(Math.ceil(byteCap / 6));
-      for (let w = 0; w < words; w++) s += `\x1b[3${w % 8}mw${w % 10}\x1b[0m `;
-      s += "Proceed? ";
-    } else if (r.next() < 0.12) {
-      // An over-cap line: a progress bar, sometimes longer than twice the cap,
-      // ending in a prompt or an error.
-      const len = byteCap + r.int(byteCap * 2);
-      s = `${"#".repeat(len)}\r${r.pick(["Done. Overwrite? [y/N] ", "Error: disk full", "ok"])}`;
-    } else {
-      const k = 1 + r.int(10);
-      const bits: Buffer[] = [];
-      for (let j = 0; j < k; j++) {
-        const a = r.pick(ATOMS);
-        bits.push(typeof a === "string" ? Buffer.from(a, "utf8") : a);
-      }
-      parts.push(Buffer.concat(bits));
-    }
-    if (s !== "") parts.push(Buffer.from(s, "utf8"));
-    if (r.next() < 0.45) parts.push(Buffer.from("\n"));
-  }
-  const all = Buffer.concat(parts);
-  const chunks: Buffer[] = [];
-  for (let p = 0; p < all.length; ) {
-    const l = 1 + r.int(r.next() < 0.1 ? 900 : 40);
-    chunks.push(all.subarray(p, p + l));
-    p += l;
-  }
-  return chunks;
-}
-
-/** What one line of the log is, as the follower has it. */
-interface Have {
-  text: string;
-  done: boolean;
-  /** Shown only as an excerpt or clipped whole: not compared. */
-  lossy?: boolean;
-}
-
-/** Turn one result into what it showed, line by line; throws on anything unparseable. */
-function parse(content: string): { items: { kind: "line" | "partial" | "rest" | "ended"; line: number; text: string; partial?: boolean; lossy?: boolean }[]; next?: number; footer: string; notShown: number[]; body: string[] } {
-  let lines = content.split("\n");
-  if (lines[0]?.startsWith("[line") && lines[0].includes("since your last read")) lines = lines.slice(1);
-  const footer = lines[lines.length - 1]!;
-  let body = lines.slice(0, -1);
-  if (!footer.startsWith("[")) throw new Error(`no footer: ${content}`);
-  const m = /(?:continue with|poll again with) offset (\d+)/.exec(footer);
-  const next = m ? Number(m[1]) : undefined;
-  const num = (x: string): number => Number(x.replace(/,/g, ""));
-  const partsStr = footer.slice(1, -1).split(" · ")[0]!;
-  const items: ReturnType<typeof parse>["items"] = [];
-  const notShown: number[] = [];
-  const ns = / · ((?:the rest of line [\d,]+|lines? [\d,]+(?:–[\d,]+)?)(?: and (?:the rest of line [\d,]+|lines? [\d,]+(?:–[\d,]+)?))*) not shown/.exec(footer);
-  if (ns) {
-    for (const piece of ns[1]!.split(" and ")) {
-      const r = /([\d,]+)(?:–([\d,]+))?$/.exec(piece)!;
-      const a = num(r[1]!);
-      const b = r[2] ? num(r[2]) : a;
-      for (let L = a; L <= b; L++) notShown.push(L);
-    }
-  }
-  const unmark = (t: string): { text: string; lossy: boolean } => {
-    if (/around the match; colour codes removed/.test(t) || /\[line clipped at [\d,]+ chars\]$/.test(t)) return { text: t, lossy: true };
-    const c = /^([\s\S]*)… \[line [\d,]+ clipped here; the rest follows at offset \d+\]$/.exec(t);
-    return { text: c ? c[1]! : t, lossy: false };
-  };
-  // A body that is one empty line prints as the footer alone.
-  if (body.length === 0 && /^(lines? [\d,]+|the rest of line)/.test(partsStr) && !/ ended$/.test(partsStr)) body = [""];
-  let bi = 0;
-  const above = /line ([\d,]+) \(above\) is still being written/.exec(footer);
-  const structured = /^(the rest of line|lines |line [\d,]+ (\(|of|ended))/.test(partsStr);
-  if (structured) {
-    for (const part of partsStr.split(", then ")) {
-      let mm: RegExpExecArray | null;
-      if ((mm = /^the rest of line ([\d,]+)(?: \(([^)]*)\))?$/.exec(part))) {
-        const t = body[bi++]!;
-        const pre = `[line ${mm[1]}, continued] `;
-        if (!t.startsWith(pre)) throw new Error(`bad rest: ${JSON.stringify(t)}`);
-        const u = unmark(t.slice(pre.length));
-        items.push({ kind: "rest", line: num(mm[1]!), text: u.text, partial: mm[2] !== undefined, lossy: u.lossy });
-      } else if ((mm = /^lines ([\d,]+)–([\d,]+) of/.exec(part))) {
-        for (let L = num(mm[1]!); L <= num(mm[2]!); L++) {
-          const u = unmark(body[bi++]!);
-          items.push({ kind: "line", line: L, text: u.text, lossy: u.lossy });
-        }
-      } else if ((mm = /^line ([\d,]+) of/.exec(part))) {
-        const u = unmark(body[bi++]!);
-        items.push({ kind: "line", line: num(mm[1]!), text: u.text, lossy: u.lossy });
-      } else if ((mm = /^line ([\d,]+) ended$/.exec(part))) {
-        items.push({ kind: "ended", line: num(mm[1]!), text: "" });
-      } else if ((mm = /^line ([\d,]+) \(([^)]*)\)$/.exec(part))) {
-        const u = unmark(body[bi++]!);
-        items.push({ kind: "partial", line: num(mm[1]!), text: u.text, lossy: u.lossy });
-      } else throw new Error(`unknown part "${part}" in ${footer}`);
-    }
-  } else if (above && body.length === 1) {
-    const u = unmark(body[bi++]!);
-    items.push({ kind: "partial", line: num(above[1]!), text: u.text, lossy: u.lossy });
-  }
-  if (structured && bi !== body.length) throw new Error(`body/parts mismatch ${bi} vs ${body.length}: ${content}`);
-  return { items, ...(next !== undefined ? { next } : {}), footer, notShown, body };
-}
-
-/** Does the log's text from byte `pos` to the end of its line contain `re`? */
-function matchesFrom(file: string, pos: number, re: RE2JS): boolean {
-  const buf = fs.readFileSync(file);
-  const nl = buf.indexOf(0x0a, pos);
-  const text = buf.subarray(pos, nl === -1 ? buf.length : nl).toString("utf8");
-  return re.test(stripAnsi(text).replace(/\r$/, ""));
-}
-
-/** The log's lines as the decoder shows them (U+FFFD for invalid bytes). */
-function logLines(file: string): string[] {
-  return fs.readFileSync(file, "utf8").split("\n");
 }
 
 /** The most steps a run may take; one that has not finished by then fails —
@@ -414,17 +272,22 @@ async function followOne(seed: number, maxChars: number): Promise<string[]> {
  *  (a bare `120` takes `JLCODE_FUZZ_SEEDS`, default 150). The defaults are
  *  enough that each of the R4–R6 bugs, put back, fails it — see the R5 and
  *  R6 reports — in about the time the single R5 budget took. The bigger
- *  budget is slower per seed: its long lines are longer. */
-const BUDGETS = (process.env.JLCODE_FUZZ_BUDGETS ?? "120:150,400:50").split(",").map((b) => {
-  const [chars, seeds] = b.split(":");
-  return { chars: Number(chars), seeds: Number(seeds ?? process.env.JLCODE_FUZZ_SEEDS ?? 150) };
-});
+ *  budget is slower per seed: its long lines are longer. No budget below
+ *  `MIN_FUZZ_BUDGET` (helpers/follow-fuzz.ts): a clip marker alone overruns it. */
+const BUDGETS = parseBudgets(process.env.JLCODE_FUZZ_BUDGETS || "120:150,400:50", Number(process.env.JLCODE_FUZZ_SEEDS || 150));
 
 describe("follower fuzz: the offered offsets rebuild the log (X-69a review R5, R6)", () => {
   for (const { chars, seeds } of BUDGETS) {
-    it(`${seeds} seeds at a ${chars}-char budget (byte cap ${chars * 4}): plain reads, re-reads, bare waits, until waits`, { timeout: 180_000 }, async () => {
+    it(`${seeds} seeds at a ${chars}-char budget (byte cap ${chars * 4}): plain reads, re-reads, bare waits, until waits`, { timeout: FUZZ_TIMEOUT_MS }, async () => {
       const failures: string[] = [];
+      const stopAt = Date.now() + FUZZ_TIMEOUT_MS - 5000;
       for (let seed = 1; seed <= seeds; seed++) {
+        // A run that would outlive its test stops here, rather than run on
+        // into the next test (X-69b review R3).
+        if (Date.now() > stopAt) {
+          failures.push(`ran out of time after seed ${seed - 1} of ${seeds} (FUZZ_TIMEOUT_MS)`);
+          break;
+        }
         const errs = await followOne(seed, chars);
         failures.push(...errs);
         tasks.dispose();

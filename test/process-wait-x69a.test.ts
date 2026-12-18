@@ -134,16 +134,28 @@ describe("read results without the new parameters are unchanged", () => {
     expect((await read({ process: p.id, offset: 2 })).content).toBe("b\npart\n[lines 2–3 of 3 · exited 0]");
   });
 
-  it("an ordinary file read is untouched; a wait on a path is refused as not yet supported", async () => {
+  it("an ordinary file read is untouched (waits on a path are X-69b: test/file-wait-x69b.test.ts)", async () => {
     fs.writeFileSync(path.join(root, "f.txt"), "one\ntwo\n");
     expect((await read({ path: "f.txt" })).content).toBe("one\ntwo\n");
     expect((await read({ path: "f.txt", wait: null })).content).toBe("one\ntwo\n");
-    for (const extra of [{ wait: 1 }, { until: "x" }, { iuntil: "x" }]) {
-      const r = await read({ path: "f.txt", ...extra });
-      expect(r.isError).toBe(true);
-      expect(r.content).toMatch(/on a file is not yet supported/);
-      expect(r.content).toContain(`'${Object.keys(extra)[0]}'`);
-    }
+  });
+});
+
+describe("a carried line closed by an empty rest (X-69b review R3)", () => {
+  it("a match or a miss after it says the line ended, as a bare wait does", async () => {
+    const p = fake();
+    await p.out("a\npart");
+    await read({ process: p.id });
+    await p.out("\nERROR x\n");
+    expect((await read({ process: p.id, offset: 3, until: "ERROR" })).content).toBe(
+      "ERROR x\n[line 2 ended, then line 3 of 3 so far · running · matched /ERROR/ (until) at line 3 — continue with offset 4]",
+    );
+    await p.out("more");
+    await read({ process: p.id, offset: 4 });
+    await p.out("\nfine\n");
+    expect((await read({ process: p.id, offset: 5, until: "ERROR" })).content).toBe(
+      "[checked once — no match for /ERROR/ (until) in line 5; line 4 ended · 5 lines so far · running — continue with offset 6]",
+    );
   });
 });
 

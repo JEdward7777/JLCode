@@ -51,6 +51,7 @@ import {
   type TodoWriteResult,
 } from "../conversation/todos.js";
 import { TaskRegistry, tempProcessDir, processNoticeText } from "../tools/task-registry.js";
+import { FileFollowMemory } from "../tools/file-follow.js";
 import type { ProcessStore } from "../tools/process-store.js";
 import { realTarget, under } from "../tools/sandbox.js";
 import type { TaskView } from "../tools/task-registry.js";
@@ -628,6 +629,9 @@ export class Session {
   private acceptsImages: boolean;
   /** Background-command registry (D-34): tracked, killable, watchdog-watched. */
   private readonly tasks: TaskRegistry;
+  /** The files this conversation has waited on (X-69b): beside the process
+   *  registry, for the same reason — it is per conversation. */
+  private readonly fileFollow = new FileFollowMemory();
   /** The directory every process directory lives under — the store's
    *  `processes/`, or this session's temp dir once made. Nothing under it is
    *  ever offered as a "remember this root" (R2 nit). */
@@ -4378,6 +4382,7 @@ export class Session {
       res = await tool.execute(args, {
         sandbox: this.sandbox!,
         tasks: this.tasks,
+        files: this.fileFollow,
         todos: this.todoAccess,
         acceptsImages: this.acceptsImages,
         conversationId: this.conversation.id,

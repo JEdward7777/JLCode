@@ -91,16 +91,58 @@ export async function classifySample(sample: Buffer): Promise<FileKind> {
 }
 
 /**
+ * `buf` without a character its end cuts in two (X-69b reviews R3/R4), and how
+ * many bytes that held back. Only a tail that could still become a valid
+ * character is held back: a lead C2–F4 followed by fewer continuation bytes
+ * than it needs, each in range — the second byte A0–BF after E0, 80–9F after
+ * ED, 90–BF after F0, 80–8F after F4, 80–BF otherwise; later ones 80–BF. A
+ * sample cut at byte 8,192 inside a '中', or a log whose writer has flushed
+ * half an emoji, qualifies. A tail that can never become a character (an
+ * overlong, a surrogate, past U+10FFFF, a stray continuation) is left in
+ * place, so the caller's refusal or U+FFFD still says what is there. Nothing
+ * is dropped without the caller knowing: it gets `held`.
+ */
+export function withoutCutChar(buf: Buffer): { buf: Buffer; held: number } {
+  const whole = { buf, held: 0 };
+  for (let back = 1; back <= Math.min(3, buf.length); back++) {
+    const lead = buf[buf.length - back]!;
+    if ((lead & 0xc0) === 0x80) continue; // a continuation byte: look further back
+    if (lead < 0xc2 || lead > 0xf4) return whole; // ASCII, or no lead at all
+    const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+    if (need <= back) return whole; // the character is complete (or overlong: not ours to judge)
+    for (let k = 1; k < back; k++) {
+      const c = buf[buf.length - back + k]!;
+      let lo = 0x80;
+      let hi = 0xbf;
+      if (k === 1) {
+        if (lead === 0xe0) lo = 0xa0;
+        else if (lead === 0xed) hi = 0x9f;
+        else if (lead === 0xf0) lo = 0x90;
+        else if (lead === 0xf4) hi = 0x8f;
+      }
+      if (c < lo || c > hi) return whole;
+    }
+    return { buf: buf.subarray(0, buf.length - back), held: back };
+  }
+  return whole;
+}
+
+/**
  * Classify a path by reading only its first `SAMPLE_BYTES`. Throws whatever
  * `fs` throws (missing file, EISDIR, EACCES) so the caller's existing error
- * handling keeps reporting those the way it always has.
+ * handling keeps reporting those the way it always has. A character the
+ * sample size cuts at byte 8,192 is left out before the text test (X-69b
+ * reviews R3/R4); one cut by the file's own end is judged as it stands.
  */
 export async function classifyFile(absPath: string): Promise<FileKind> {
   const fd = fs.openSync(absPath, "r");
   try {
     const buf = Buffer.alloc(SAMPLE_BYTES);
     const read = fs.readSync(fd, buf, 0, SAMPLE_BYTES, 0);
-    return await classifySample(buf.subarray(0, read));
+    // Only a sample cut by its own size: a character cut by the file's end
+    // is the reader's to report (X-69b review R4).
+    const sample = buf.subarray(0, read);
+    return await classifySample(read === SAMPLE_BYTES ? withoutCutChar(sample).buf : sample);
   } finally {
     fs.closeSync(fd);
   }

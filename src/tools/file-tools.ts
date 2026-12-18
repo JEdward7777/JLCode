@@ -7,9 +7,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import { editTools, renderDiff } from "./edit-tools.js";
-import { MAX_IMAGE_BYTES, classifyFile, humanBytes, looksBinary } from "./media.js";
+import { MAX_IMAGE_BYTES, classifyFile, humanBytes, looksBinary, withoutCutChar } from "./media.js";
 import { RE2JS } from "re2js";
 import { readProcess, waitProcess, type WaitPattern } from "./process-read.js";
+import { waitFile } from "./file-follow.js";
 import { describeState, formatDuration, type ProcessStream, type TaskRegistry } from "./task-registry.js";
 import type { FilePreview, StdinPreview, Tool, ToolContext, ToolPreview, ToolResult } from "./types.js";
 
@@ -410,7 +411,8 @@ function readFileTool(options: FileToolsOptions): Tool {
           "('offset: -50' reads the last 50 lines). Set 'process' instead of 'path' to read a command's " +
           "output by its process id (the id a capped run_command result names), as lines like a file; the " +
           "reply says how far the output has got and whether the process is still running. To wait for " +
-          "output rather than poll, add 'wait' (seconds, or \"forever\" — there is no cap) and/or 'until' (a " +
+          "output rather than poll — a process's, or a file's such as a log being appended to — add 'wait' " +
+          "(seconds, or \"forever\" — there is no cap) and/or 'until' (a " +
           "regular expression, case-sensitive) or 'iuntil' (the same, case-insensitive; '/…/i' slash syntax is " +
           "not understood). Patterns are RE2 syntax: no lookaround or backreferences, and \\s is ASCII " +
           "whitespace. They are tested per line, so " +
@@ -418,12 +420,17 @@ function readFileTool(options: FileToolsOptions): Tool {
           "being written such as a prompt. A wait returns on a match, new output, the process ending, the time " +
           "running out, or a message arriving for you, and its footer says which and gives the offset to " +
           "continue from: follow output with that offset, not a negative one (after a line still being " +
-          "written, such as a prompt, it is the line after it, and that read starts with the rest of the " +
-          "prompt's line — the reply). Without 'offset', a pattern " +
+          "written, such as a prompt, it is the line after it, and that read starts with " +
+          "the rest of the prompt's line — the reply). Without 'offset', a pattern " +
           "searches from line 1 (existing output too) and a bare 'wait' waits for lines after the current end. " +
           "A bare wait counts only complete lines, so to wait for a prompt (text with no newline yet) use " +
           "'until' or 'iuntil'; " +
-          "a pattern without 'wait' is one check. Waits work on 'process' output only for now." +
+          "a pattern without 'wait' is one check. On a file, waits and searches count complete lines only, " +
+          "as for a process; once a file has been waited on, its reads with 'offset' or 'limit' also pick up " +
+          "the rest of a line shown in part and note skipped lines; a wait also ends if the file is truncated or " +
+          "replaced (line numbers restart: continue with offset 1) or deleted, and a file never ends, so " +
+          "\"forever\" on a file ends only on a match, new lines, a message, Stop or such a change. A wait on a " +
+          "file that does not exist yet waits for it to appear." +
           (acceptsImages
             ? " PNG, JPEG, GIF and WebP files come back as pictures you can actually look at: this tool's " +
               "reply names the file, and the image itself is attached to the message right after it."
@@ -448,13 +455,13 @@ function readFileTool(options: FileToolsOptions): Tool {
             wait: {
               type: "string",
               description:
-                "With 'process': seconds to wait for output (\"30\", \"0.5\"; 0 or more), or \"forever\". " +
+                "Seconds to wait for output (\"30\", \"0.5\"; 0 or more), or \"forever\". " +
                 "Stop and an arriving message always end it",
             },
             until: {
               type: "string",
               description:
-                "With 'process': a regular expression (case-sensitive), tested per line; the wait ends at the " +
+                "A regular expression (case-sensitive), tested per line; the wait ends at the " +
                 "first matching line and the window ends there ('limit' = lines ending at the match). " +
                 "'error|FAILED' looks for either",
             },
@@ -509,16 +516,32 @@ function readFileTool(options: FileToolsOptions): Tool {
 
       const p = reqStr(args, "path");
       if (p === undefined) return err("read_file requires a string 'path' (or 'process' to read a command's output)");
-      // Waits on files are X-69b; until then say so rather than ignore them.
-      const named = (["wait", "until", "iuntil"] as const).filter((k) => given(args, k));
-      if (named.length > 0) {
-        return err(
-          `read_file ${named.map((k) => `'${k}'`).join(", ")} on a file is not yet supported — waiting works on ` +
-            `'process' output only for now; read the file without it`,
-        );
+      // Silently ignored before X-69; a file has one stream (X-69 refusals).
+      // Empty, like null, reads as not given (as X-69a treats optional fields).
+      if (given(args, "stream") && args.stream !== "") {
+        return err("read_file 'stream' only applies to 'process' output; a file has no streams — leave it out");
       }
+      // A wait on a file (X-69b): its own path, sharing the process machinery.
+      const wait = waitArgs(args);
+      if (wait && "content" in wait) return wait;
       const r = ctx.sandbox.resolve(p, "read");
       if (!r.ok) return err(r.reason);
+      const windowed = offset !== undefined || limit !== undefined;
+      if (wait) {
+        return waitFile(
+          ctx.files,
+          {
+            path: p,
+            resolve: () => ctx.sandbox.resolve(p, "read"),
+            ...(offset !== undefined ? { offset } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+            maxChars: MAX_READ_CHARS,
+            waitMs: wait.waitMs,
+            patterns: wait.patterns,
+          },
+          ctx.interrupts,
+        );
+      }
       try {
         // What is this, actually? Decided from a sample before any decode (P8a,
         // D-78b), because decoding first is how a `.png` used to come back as
@@ -555,19 +578,49 @@ function readFileTool(options: FileToolsOptions): Tool {
           return err(`${p} is ${named}, ${size} — read_file only reads text.`);
         }
 
-        const data = fs.readFileSync(r.path, "utf8");
+        // A windowed read of a file this conversation has waited on keeps the
+        // wait rules, in plain read's words, so an offset a wait offered keeps
+        // its meaning (X-69b reviews R1/R2). One that changed since is read
+        // as any file, saying so; an unwindowed read below stays verbatim.
+        // Notes that lead the reply: the file changed under a followed read,
+        // its last character is incomplete.
+        let changed = "";
+        if (windowed && ctx.files) {
+          const f = await ctx.files.readFollowed(r.path, p, {
+            ...(offset !== undefined ? { offset } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+            maxChars: MAX_READ_CHARS,
+          });
+          if (f === "changed") changed = `[${p} changed since your last read — line numbers restarted]\n`;
+          else if (f) return f;
+        }
+        // A last character still being written (half an emoji flushed) is
+        // left for the next read rather than shown as U+FFFD — and said so,
+        // since the file may simply not be UTF-8 (X-69b reviews R3/R4). A file
+        // that ends whole reads exactly as on disk.
+        const cutAtEnd = withoutCutChar(fs.readFileSync(r.path));
+        const data = cutAtEnd.buf.toString("utf8");
+        if (cutAtEnd.held > 0) {
+          const k = cutAtEnd.held;
+          changed +=
+            `[the last ${k} byte${k === 1 ? " is" : "s are"} not shown: an incomplete UTF-8 character at the end — ` +
+            `still being written, or the file is not UTF-8]\n`;
+        }
         // Whole file, unwindowed, within the cap: hand back exactly what's on disk.
-        if (offset === undefined && limit === undefined && data.length <= MAX_READ_CHARS) return ok(data);
+        if (offset === undefined && limit === undefined && data.length <= MAX_READ_CHARS) {
+          ctx.files?.noteRead(r.path, Infinity, data); // a waited-on file only; the result is untouched
+          return ok(changed + data);
+        }
 
         // A trailing newline ends the last line rather than starting an empty
         // one (R1 G5), so `offset: -1` is the last real line.
         const lines = data === "" ? [] : data.replace(/\n$/, "").split("\n");
         const total = lines.length;
-        if (total === 0) return ok(`[${p} is empty — 0 lines]`);
+        if (total === 0) return ok(`${changed}[${p} is empty — 0 lines]`);
         // Negative counts from the end; past the start clamps to line 1 rather
         // than erroring — "the last 500 lines" of a 20-line file is all of it.
         const from = offset === undefined ? 0 : offset < 0 ? Math.max(0, total + offset) : offset - 1;
-        if (from >= total) return err(`offset ${offset} is past the end of ${p} (${total} lines)`);
+        if (from >= total) return err(`${changed}offset ${offset} is past the end of ${p} (${total} lines)`);
         const window = lines.slice(from, limit === undefined ? undefined : from + limit);
 
         // The char cap still applies to whatever window was asked for — a 'limit'
@@ -587,9 +640,13 @@ function readFileTool(options: FileToolsOptions): Tool {
           shownLines = kept.length;
         }
         const last = from + shownLines;
+        // An unwindowed read cut at the cap, of a followed file.
+        if (shownLines > 0 && !windowed) ctx.files?.noteRead(r.path, last, data);
         const more = last < total ? ` — continue with offset ${last + 1}` : "";
-        return ok(`${text}\n[lines ${from + 1}-${last} of ${total}${more}]`);
+        return ok(`${changed}${text}\n[lines ${from + 1}-${last} of ${total}${more}]`);
       } catch (e) {
+        // A followed file that is gone: its memory goes with it.
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") ctx.files?.forget(r.path);
         return err(`read failed: ${(e as Error).message}`);
       }
     },
@@ -690,6 +747,9 @@ const writeFile: Tool = {
     const r = ctx.sandbox.resolve(p);
     if (!r.ok) return err(r.reason);
     try {
+      // A file the conversation waited on is forgotten first: the rename
+      // gives it a new inode, and the agent's own write is not a rotation (X-69b R2).
+      ctx.files?.forget(r.path);
       const tmp = path.join(path.dirname(r.path), `.${path.basename(r.path)}.${process.pid}.tmp`);
       fs.mkdirSync(path.dirname(r.path), { recursive: true });
       fs.writeFileSync(tmp, content);
@@ -770,6 +830,7 @@ const deleteFile: Tool = {
     const r = ctx.sandbox.resolve(p);
     if (!r.ok) return err(r.reason);
     try {
+      ctx.files?.forget(r.path); // a waited-on file's memory goes with it (X-69b R2)
       fs.unlinkSync(r.path);
       return ok(`deleted ${p}`);
     } catch (e) {
