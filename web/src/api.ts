@@ -296,6 +296,23 @@ export interface TaskView {
   background?: boolean;
 }
 
+/** A read_file wait in progress (X-69c), as the server sends it — mirrors
+ *  the server's `WaitView`. `elapsedMs` is how long it had run when sent; the
+ *  browser counts on from there with its own clock. */
+export interface WaitView {
+  /** `process` output, a `file` being appended to, or a file to `appear`. */
+  kind: "process" | "file" | "appear";
+  /** The process id, or the path as the agent gave it. */
+  target: string;
+  stream?: "stdout" | "stderr";
+  /** `until` then `iuntil`; empty is "for new lines". */
+  patterns: { source: string; caseless: boolean }[];
+  startedAt: number;
+  /** When it gives up (server epoch ms); null for "forever". */
+  deadline: number | null;
+  elapsedMs: number;
+}
+
 /** A message queued for the next turn boundary (D-34). */
 export interface QueuedMessage {
   id: string;
@@ -337,6 +354,7 @@ export interface SessionState {
   capHit?: CapHit | null; // the cap holding the park — its own or an ancestor's (X-64b)
   ancestorCaps?: string[]; // ancestors whose caps bind it too, nearest first (X-64b)
   tasks?: TaskView[]; // running background commands (D-34)
+  wait?: WaitView | null; // a read_file wait in progress (X-69c)
   queue?: QueuedMessage[]; // pending queued messages (D-34)
   todos?: TodoItem[]; // the shared todo list, folded from this branch's ops (X-31)
   triggerMode?: TriggerMode; // live compaction trigger mode (D-27, P6c)

@@ -32,7 +32,16 @@ import { buildWireMessages, endsWithUnansweredToolCall, pinnedProvider } from ".
 import type { Attachment, Conversation, Entry, InboundMeta, ModelSwitchEntry, SharedFile } from "../conversation/types.js";
 import type { Sandbox } from "../tools/sandbox.js";
 import type { ToolRegistry } from "../tools/registry.js";
-import { onProcess, type AgentAccess, type Tool, type ToolGate, type ToolInterrupts, type ToolPreview } from "../tools/types.js";
+import {
+  onProcess,
+  type AgentAccess,
+  type Tool,
+  type ToolGate,
+  type ToolInterrupts,
+  type ToolPreview,
+  type WaitNotice,
+  type WaitStatus,
+} from "../tools/types.js";
 import { AllowAllGate } from "../tools/gate.js";
 import { isAskTool } from "../tools/ask-user.js";
 import { TODO_GUIDANCE, TODO_READ } from "../tools/todo-tools.js";
@@ -95,7 +104,13 @@ import type {
   SessionEvent,
   SessionListener,
   SessionStatus,
+  WaitView,
 } from "./types.js";
+
+/** A wait as the wire carries it (X-69c): with how long it has run. */
+function waitView(status: WaitStatus): WaitView {
+  return { ...status, patterns: status.patterns.map((p) => ({ ...p })), elapsedMs: Math.max(0, Date.now() - status.startedAt) };
+}
 
 /**
  * The parts a live config switch replaces on a running session (X-40, D-82a).
@@ -642,6 +657,10 @@ export class Session {
    *  aborts `stop`; a message arriving calls the `inbound` listeners. One at a
    *  time, since the calls of a batch run in order. */
   private toolInterrupt: { stop: AbortController; inbound: Set<(from: string) => void> } | undefined;
+  /** The read_file wait in progress, if any (X-69c): what the pane's status
+   *  line shows. At most one, since the calls of a batch run in order; the
+   *  token tells a late `end` from an older wait apart from the current one. */
+  private wait: { token: object; status: WaitStatus } | undefined;
   /** A remark carried in on an approval decision (D-51), waiting for the tool
    *  batch to drain. It cannot land the moment it arrives: tool results must
    *  follow their assistant message unbroken, so a user message wedged between
@@ -2320,6 +2339,12 @@ export class Session {
     } catch (err) {
       this.reportInternal("could not dispose this thread's processes", err, "warn");
     }
+  }
+
+  /** The wait in progress (X-69c), with how long it has run — what a page
+   *  loaded mid-wait shows. Null when no call is waiting. */
+  get activeWait(): WaitView | null {
+    return this.wait ? waitView(this.wait.status) : null;
   }
 
   /** The background tasks currently running (D-34), for the UI list. */
@@ -4364,6 +4389,34 @@ export class Session {
     });
   }
 
+  /**
+   * The `onWait` hook for one tool call (X-69c). A start replaces whatever
+   * wait was showing; an end clears only its own wait, so a late one never
+   * blanks a newer wait. `ends` collects every end, so the call's own
+   * `finally` clears a wait the tool left behind (an error thrown past it).
+   */
+  private waitHook(ends: (() => void)[]): (status: WaitStatus) => WaitNotice {
+    return (status) => {
+      const token = {};
+      this.wait = { token, status };
+      this.emit({ type: "wait", wait: waitView(status) });
+      const end = (): void => {
+        if (this.wait?.token !== token) return;
+        this.wait = undefined;
+        this.emit({ type: "wait", wait: null });
+      };
+      ends.push(end);
+      return {
+        update: (next) => {
+          if (this.wait?.token !== token) return;
+          this.wait = { token, status: next };
+          this.emit({ type: "wait", wait: waitView(next) });
+        },
+        end,
+      };
+    };
+  }
+
   private async doExecute(
     call: ToolCall,
     tool: Tool,
@@ -4378,8 +4431,10 @@ export class Session {
     // blocks must not hold the stopped turn open: it starts already stopped.
     if (this.stopScope !== null) interrupt.stop.abort();
     let res: Awaited<ReturnType<Tool["execute"]>>;
+    const waitEnds: (() => void)[] = [];
     try {
       res = await tool.execute(args, {
+        onWait: this.waitHook(waitEnds),
         sandbox: this.sandbox!,
         tasks: this.tasks,
         files: this.fileFollow,
@@ -4392,6 +4447,13 @@ export class Session {
     } finally {
       if (this.toolInterrupt === interrupt) this.toolInterrupt = undefined;
       interrupt.inbound.clear();
+      for (const end of waitEnds) {
+        try {
+          end();
+        } catch (err) {
+          this.reportInternal("could not clear a wait's status", err, "warn");
+        }
+      }
     }
     const note = edited ? "[note: the user edited the arguments before running]\n" : "";
     this.appendToolResult(call, note + res.content, res.isError ?? false, res.attachments, res.files);

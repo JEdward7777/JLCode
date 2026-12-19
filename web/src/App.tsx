@@ -8,7 +8,8 @@ import { createBlipper } from "./blip";
 import { createSpeaker, newAutoReadMemory, plainText, stepAutoRead } from "./tts";
 import { copySource, copyText } from "./clipboard";
 import { pathToLeaf, childrenOf, leafOf } from "./tree";
-import { needsViewResync } from "./session-state";
+import { composerBusy, hungFor, needsViewResync, turnActive } from "./session-state";
+import { waitStatusText, waitStatusTitle, type ActiveWait } from "./wait-status";
 import { fitModelLabel } from "./model-label";
 import { capBannerText, capRaise, spendFigures, usd } from "./spend";
 import { ModelManager } from "./ModelManager";
@@ -23,7 +24,6 @@ import {
   rollup,
   subtreeWorking,
   treeHasProcesses,
-  isForeground,
   wakeCount,
   type AgentCard,
   type RailNode,
@@ -161,10 +161,6 @@ const WORKING = ["percolating…", "pondering…", "noodling…", "whirring…",
 const MODES: Mode[] = ["ask", "plan", "code"];
 const POLICIES: ApprovalPolicy[] = ["manual", "auto-safe", "full-auto", "read-only"];
 const TRIGGER_MODES: TriggerMode[] = ["auto", "manual", "suggest", "cancelable", "hard"];
-/** How long a running turn must go completely silent before we offer to abandon
- *  and re-send it (D-57). Long enough that a model thinking hard, or a slow
- *  first token on a cold route, never trips it. */
-const HUNG_AFTER_MS = 20_000;
 
 /** The bag of live sessions, keyed by id (D-43). One multiplexed bus feeds every
  *  slice, so background sessions stay current while another is focused. */
@@ -1966,6 +1962,23 @@ function formatWhen(iso: string): string {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+/** The status line while a read_file wait lasts (X-69c): what, for what, and
+ *  for how long, ticking once a second. Hover for the untruncated text and
+ *  the deadline. */
+function WaitLine({ wait }: { wait: ActiveWait }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [wait]);
+  return (
+    <div className="working wait-line" title={waitStatusTitle(wait)}>
+      {waitStatusText(wait, now - wait.since)}
+    </div>
+  );
+}
+
 /** A rail card's top line: status dot, the thread's label (X-09) — auto-titled
  *  after the first exchange, falling back to the model until then — with a
  *  pencil to rename in place, and the close button. A hand-edited label pins:
@@ -2170,13 +2183,17 @@ function ChatPane({
   // themselves re-render us, and when it really is wedged a 2s tick costs
   // nothing. Gating the button on silence is the point: it can't be fat-fingered
   // into throwing away a stream that is busy answering.
-  const [quietSince, setQuietSince] = useState(0);
+  // The tick only re-renders; the silence itself is measured from the last
+  // event at render time (`hungFor`, X-69c R2), so a stale tick can never
+  // show the banner over a request that has just started.
+  const [, setTick] = useState(0);
   useEffect(() => {
-    if (!slice.working) return setQuietSince(0);
-    const t = setInterval(() => setQuietSince(Date.now() - slice.lastEventAt), 2000);
+    if (!slice.working || slice.toolRound) return;
+    const t = setInterval(() => setTick((n) => n + 1), 2000);
     return () => clearInterval(t);
-  }, [slice.working, slice.lastEventAt]);
-  const looksHung = slice.working && quietSince > HUNG_AFTER_MS;
+  }, [slice.working, slice.toolRound]);
+  const quietFor = hungFor(slice, Date.now());
+  const looksHung = quietFor !== null;
 
   const path = pathToLeaf(slice.entries, slice.activeLeaf);
   // Tool results render in flow (X-11), between the turn that called them and the
@@ -2279,18 +2296,9 @@ function ChatPane({
     });
   }, [applyFollow]);
 
-  // "Busy" = the agent can't take a fresh Send right now: the LLM is thinking, a
-  // foreground command is running, or a prompt is open. While busy, the composer
-  // queues (D-34) instead of sending. A background process (D-104) doesn't make
-  // it busy: the agent is free to talk while it runs.
-  const blocked =
-    slice.working ||
-    slice.tasks.some(isForeground) ||
-    slice.pendingApproval !== null ||
-    slice.pendingAsk !== null ||
-    slice.pendingCompaction !== null ||
-    // A stalled write stops everything until it is retried or discarded (D-46).
-    slice.persistenceFault !== null;
+  // "Busy" = the agent can't take a fresh Send right now, so the composer
+  // queues (D-34) — see `composerBusy`.
+  const blocked = composerBusy(slice);
   // The branch's model config is gone (X-56 Q2): nothing can be sent *or*
   // queued until a model is picked — a queued message would only be held.
   const noModel = slice.modelMissing !== null;
@@ -2315,7 +2323,7 @@ function ChatPane({
           {/* Live while its subtree works too (H-22a): a root that yielded after
               spawning is idle, and this Stop is the one that reaches its tree. */}
           <StopControl
-            active={slice.working || slice.tasks.some(isForeground) || subtreeWorking(live, id)}
+            active={turnActive(slice) || subtreeWorking(live, id)}
             processes={treeHasProcesses(live, id)}
             onStop={(scope, opts) => onStop(id, scope, opts)}
           />
@@ -2407,7 +2415,9 @@ function ChatPane({
             mid-turn must not make the stream look like it grows on the sibling
             you switched to. */}
         {slice.live && slice.activeLeaf === slice.liveParent && <LiveMessage live={slice.live} />}
-        {slice.working && <div className="working">{workWord}</div>}
+        {/* A read_file wait (X-69c) takes the working word's place: the same
+            line says what the turn is doing while it is waiting. */}
+        {slice.wait ? <WaitLine wait={slice.wait} /> : slice.working && <div className="working">{workWord}</div>}
         {slice.tasks.length > 0 && <TasksPanel tasks={slice.tasks} onKill={(taskId) => onKillTask(id, taskId)} />}
         {slice.pendingApproval && <ApprovalCard request={slice.pendingApproval} onResolve={(d) => onResolveApproval(id, d)} />}
         {slice.pendingAsk && <AskForm request={slice.pendingAsk} onSubmit={(answers) => onSubmitAnswer(id, answers, slice.pendingAsk!)} />}
@@ -2460,7 +2470,7 @@ function ChatPane({
             and it abandons just the model request — tasks and queue keep going. */}
         {looksHung && (
           <div className="notice hung">
-            <span>No response for {Math.round(quietSince / 1000)}s. The request may be stuck.</span>
+            <span>No response for {Math.round((quietFor ?? 0) / 1000)}s. The request may be stuck.</span>
             <button className="ghost" onClick={() => onRetry(id)} title="abandon this request and send it again">
               ↻ Retry
             </button>

@@ -123,6 +123,9 @@ function toolCall(name: string, args: unknown): StreamEvent[] {
  *   procs:                      → list_dir(processes: true)
  *                                 (no id: the last process id the conversation named)
  *   read: <path>                → a read_file call
+ *   wait: <json>                → read_file with these args verbatim (X-69c), e.g.
+ *                                 `wait: {"until":"listening on","wait":120}` —
+ *                                 no `process`/`path`: the last process named
  *   loop: [path]                → read_file, over and over, until the tool-round
  *                                 budget pauses the turn (D-79). The one surface
  *                                 that needs a model which will not stop.
@@ -336,6 +339,19 @@ function fakeAgentScript(req: ChatRequest): StreamEvent[] {
     if (msg.startsWith("kill:")) return toolCall("delete_file", { process: after("kill:") || lastProcessId(req) });
     if (msg.startsWith("procs:")) return toolCall("list_dir", { processes: true });
     if (msg.startsWith("read:")) return toolCall("read_file", { path: after("read:") || "README.md" });
+    // A wait (X-69): read_file's args verbatim, so the pane's status line
+    // (X-69c) is peekable offline. Neither `process` nor `path` → the last
+    // process this conversation named.
+    if (msg.startsWith("wait:")) {
+      let args: Record<string, unknown> = {};
+      try {
+        args = JSON.parse(after("wait:") || "{}") as Record<string, unknown>;
+      } catch {
+        return textReply(`fake driver: \`wait:\` wants JSON args for read_file, got ${JSON.stringify(after("wait:"))}`);
+      }
+      if (args.process === undefined && args.path === undefined) args = { process: lastProcessId(req), ...args };
+      return toolCall("read_file", args);
+    }
     // `show:` is `read:`'s opposite number (X-43): the file goes to *Joshua*, not
     // to the model, so the peek can see a picture the fake driver never looked at.
     if (msg.startsWith("show:")) {

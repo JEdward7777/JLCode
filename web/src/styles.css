@@ -564,6 +564,15 @@ body.row-resizing {
   color: var(--accent);
   font-style: italic;
 }
+/* A wait's status line (X-69c): one line, however long the path. The
+   transcript is a fixed-height flex column, and `overflow: hidden` lets an
+   item shrink to nothing there (seen in the peek), so it must not shrink. */
+.wait-line {
+  flex-shrink: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .notice {
   color: var(--danger);
   font-size: 14px;

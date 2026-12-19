@@ -898,6 +898,8 @@ export interface ProcessWaitRequest extends ProcessReadRequest {
   waitMs: number | "forever";
   /** Empty: wait for new lines. Either one matching ends the wait. */
   patterns: WaitPattern[];
+  /** See {@link WaitRequest.onWatch}. */
+  onWatch?: () => void;
 }
 
 /** A wait's terms, whatever it waits on (X-69). */
@@ -915,6 +917,9 @@ export interface WaitRequest {
   patterns: WaitPattern[];
   /** "logs/app.log appeared after 12s" (X-69b): said in the footer. */
   appeared?: string;
+  /** Called once, when the wait starts watching — after the checks that can
+   *  answer at once (X-69c: the pane's status line starts here). */
+  onWatch?: () => void;
 }
 
 /** Why a file stopped being the one the wait began on (X-69b). */
@@ -1765,6 +1770,13 @@ export function waitOn(
       );
     };
     const watch = (): void => {
+      // The wait is really waiting now (X-69c): the pane may say so. A
+      // listener that throws must not cost the wait.
+      try {
+        req.onWatch?.();
+      } catch {
+        /* the status line is a courtesy */
+      }
       undo.push(
         src.watch({
           output: () => {

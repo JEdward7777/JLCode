@@ -69,8 +69,41 @@ export interface ToolInterrupts {
   onInbound(listener: (from: string) => void): () => void;
 }
 
+/**
+ * A wait in progress, as the pane's status line shows it (X-69c): what is
+ * waited on, for what, since when and until when. Plain data — the tool says
+ * what it is doing; the Session decides who hears of it.
+ */
+export interface WaitStatus {
+  /** `process`: a background process's output. `file`: a file being
+   *  appended to. `appear`: a file that does not exist yet. */
+  kind: "process" | "file" | "appear";
+  /** The process id, or the path as the agent gave it. */
+  target: string;
+  /** A process stream other than the default interleaved one. */
+  stream?: "stdout" | "stderr";
+  /** `until` then `iuntil`, as given; empty is "for new lines". */
+  patterns: { source: string; caseless: boolean }[];
+  /** When the call began (epoch ms): a file that appears partway through
+   *  keeps counting from here. */
+  startedAt: number;
+  /** When it gives up (epoch ms); null for `"forever"`. */
+  deadline: number | null;
+}
+
+/** The handle `onWait` returns: a change of phase (the file appeared), and
+ *  the end. Both are safe to call late or twice. */
+export interface WaitNotice {
+  update(status: WaitStatus): void;
+  end(): void;
+}
+
 export interface ToolContext {
   sandbox: Sandbox;
+  /** Tell the person a wait is in progress (X-69c). Called once a wait has
+   *  actually started blocking — never for a one-check search. Absent, waits
+   *  work the same and nobody is told. */
+  onWait?: (status: WaitStatus) => WaitNotice;
   /** Stop and inbound-message interrupts for a call that blocks (X-69). The
    *  Session supplies them per call; absent, a wait ends only on its own
    *  terms. */

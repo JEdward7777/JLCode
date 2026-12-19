@@ -1,5 +1,5 @@
 /** Events a session emits on its stream (the persisted/UI/bus source, §11). */
-import type { ToolKind, ToolPreview } from "../tools/types.js";
+import type { ToolKind, ToolPreview, WaitStatus } from "../tools/types.js";
 import type { TaskView } from "../tools/task-registry.js";
 import type { Entry, InboundMeta } from "../conversation/types.js";
 import type { RestState } from "../conversation/tree.js";
@@ -433,6 +433,9 @@ export type SessionEvent =
   // list, since that is what the panel draws; the ops themselves ride in the
   // `entry` event that persists them.
   | { type: "todos"; items: TodoItem[] }
+  // A read_file wait started, changed phase (a file appeared) or ended
+  // (X-69c): what the pane's status line says while it lasts. `null` ends it.
+  | { type: "wait"; wait: WaitView | null }
   | { type: "task-start"; task: TaskView } // a background command started (D-34)
   | { type: "task-update"; task: TaskView } // a task changed (e.g. kill requested)
   | { type: "task-end"; task: TaskView } // a task finished / was killed
@@ -447,6 +450,12 @@ export type SessionEvent =
   // compaction — so the UI never offers a button that would just fail twice.
   | { type: "error"; message: string; retryable?: boolean }
   | { type: "halted"; reason: string; retryable?: boolean };
+
+/** A wait in progress as the browser gets it (X-69c). `elapsedMs` is how
+ *  long it had run when this was sent, so a browser whose clock differs from
+ *  the server's still counts from the right moment (it starts its own clock
+ *  at now − elapsedMs). */
+export type WaitView = WaitStatus & { elapsedMs: number };
 
 export type SessionListener = (event: SessionEvent) => void;
 

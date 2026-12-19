@@ -274,6 +274,9 @@ function stateOf(session: Session): Record<string, unknown> {
     capHit: session.capHit,
     ancestorCaps: session.ancestorCaps,
     tasks: session.taskList,
+    // A read_file wait in progress (X-69c), with how long it has run: a page
+    // loaded mid-wait shows the status line too. Null when nothing waits.
+    wait: session.activeWait,
     queue: session.queuedMessages,
     todos: session.todos, // the shared list, folded from this branch's ops (X-31)
     triggerMode: session.triggerMode, // live compaction trigger mode (D-27, P6c)

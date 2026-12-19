@@ -2168,3 +2168,43 @@ independently in R1 (7822/9422) and R4 (7824/9424). Hover text is covered by `te
 - `x64b-hint-chip.png` — the ⤒ ancestor-cap marker on a sub-agent's chip.
 - `x64b-r4-root-raised.png` — R4: "Double root's cap" clicked on agent-2's pane raised root's cap to $0.04; agent-2
   resumed while agent-1 stayed parked on its own cap.
+
+## X-69c — the pane shows an active wait · 2026-12-18 · ✅ looked good (after one fix)
+
+Peeked on 7869/9469 (fake driver, full-auto) by the implementer. The fake driver gained `wait: <json>` (read_file's args
+verbatim; no `process`/`path` → the last process named), so a real `read_file` wait runs offline against a real
+background script (`serve.sh`: prints "Listening on http://127.0.0.1:8080" after 20 s) and real files in the work dir.
+
+- **First look found a bug no test could:** the line was in the DOM with the right text but **0 px tall** — the
+  transcript is a fixed-height flex column and the line's `overflow: hidden` (for the ellipsis) let it shrink to
+  nothing. Fixed with `flex-shrink: 0` on `.wait-line`; `peek click ".wait-line"` reported the 853×0 box.
+- `x69c-process-wait.png` — page **loaded mid-wait** (the snapshot path): "waiting on task_460b2bb44370 for
+  /listening on/i · 8s" in the working word's place, above the running-commands panel.
+- `x69c-process-wait-ended.png` — after the match: the line is gone, the read_file block shows the result.
+- `x69c-file-wait.png` — page **open before the wait began** (the live-event path): "waiting on logs/app.log for new
+  lines · 4s"; it read "· 0s" at the hover a moment earlier, so it ticks.
+- `x69c-appear-wait.png` — "waiting for out/report.json to appear, then for /done/ · 3s".
+- `x69c-appeared-following.png` — the file was created: "waiting on out/report.json for /done/ · 12s" — the phase
+  changed and the clock carried on rather than restarting.
+- `x69c-file-waits-ended.png` — after "done" was appended: cleared.
+- Hover text (untruncated, "gives up after 1m" / "no time limit (forever)") does not show in headless shots;
+  `test/web-wait-status.test.ts` covers it. Stop / message ends were not peeked; Tier-0 covers them.
+- **R1 fix — Stop during a wait (peeked again on 7869/9469).** The review found Stop disabled, and the composer
+  reading "Send", during a wait in a pane that was open when the turn began. The reducer had dropped `working` at
+  every `assistant-end`, tool calls or not. Re-ran that repro (fresh full-auto pane open first, then
+  `wait: {"path":"f.log","wait":"forever","until":"never"}`), probing the DOM over CDP:
+  `x69c-r1-stop-live-during-wait.png`: line "waiting for f.log to appear, then for /never/ · 2s", Stop and its
+  caret enabled, composer "Queue". At 25 s, still the same, with **no** "No response… Retry" banner (a tool round is
+  not a hung request). Clicking Stop: the line cleared, Stop disabled, composer "Send", server `idle`, `wait: null`
+  (`x69c-r1-after-stop.png`).
+- **R2 fix: no false "looks hung" after a tool round (peeked on a fresh server, 7870/9470).** The R2 review found
+  that the silence clock counted the tool round, so when the next model call started, the "No response for 22s ↻ Retry"
+  banner could show for up to 2 s. The silence is now measured from the last event at render time (`hungFor`).
+  Repro: `run: sleep 26` in full-auto, then at 3 s queue `hang: after the tool`. The DOM was polled every 250 ms
+  from 3 s to 41 s, across the command's end and the start of the hanging request. **No banner at any point.** At
+  ~51 s, 20+ s into the really-hung request, the banner did appear ("No response for 24s… ↻ Retry"),
+  so the real case still works (`x69c-r2-really-hung.png`).
+- **The working word during tool rounds.** Since R1 the rotating word ("noodling…") also shows while a foreground
+  command or another tool runs. It sits just *above* the running-commands panel, where the wait line goes
+  (`x69c-r2-tool-round-working-word.png`). It reads as "the turn is still going" and does not look odd next to
+  the panel, so I kept it.

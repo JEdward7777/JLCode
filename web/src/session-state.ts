@@ -28,8 +28,10 @@ import type {
   TaskView,
   TodoItem,
   TriggerMode,
+  WaitView,
   WireEvent,
 } from "./api";
+import { activeWait, type ActiveWait } from "./wait-status";
 
 /** The in-flight assistant turn, streamed token-by-token before it becomes an
  *  entry (which only appears at turn end). Rendered as an overlay after the
@@ -93,6 +95,9 @@ export interface SessionSlice {
    *  chip's hint. Names only. */
   ancestorCaps: string[];
   tasks: TaskView[];
+  /** A read_file wait in progress (X-69c): the status line says what it
+   *  waits on, for what, and for how long. Null when nothing waits. */
+  wait: ActiveWait | null;
   queue: QueuedMessage[];
   /** The shared todo list (X-31), folded server-side from this branch's ops.
    *  The panel draws it; the user's edits are committed back as a whole list. */
@@ -109,6 +114,11 @@ export interface SessionSlice {
    *  trailing the reader onto a sibling. */
   liveParent: string | null;
   working: boolean;
+  /** The turn is running its tool calls (X-69c R1): `working` stays true
+   *  between a model reply that called tools and the next model call, so Stop
+   *  and the composer's queue mode hold — but no model request is in flight,
+   *  so a long quiet tool (a wait, a slow command) is not "it looks hung". */
+  toolRound: boolean;
   pendingApproval: ApprovalRequest | null;
   pendingAsk: AskUserRequest | null;
   // Compaction (D-27, P6c): the live trigger mode, whether the budget is crossed
@@ -191,6 +201,7 @@ export function newSlice(id: string, model = ""): SessionSlice {
     capHit: null,
     ancestorCaps: [],
     tasks: [],
+    wait: null,
     queue: [],
     todos: [],
     entries: [],
@@ -200,6 +211,7 @@ export function newSlice(id: string, model = ""): SessionSlice {
     live: null,
     liveParent: null,
     working: false,
+    toolRound: false,
     pendingApproval: null,
     pendingAsk: null,
     triggerMode: "cancelable",
@@ -276,6 +288,13 @@ export function applyState(s: SessionSlice, state: SessionState): SessionSlice {
   // erase an `ancestor-caps` event that outran it (as with `agent` above).
   if (state.agent && Array.isArray(state.ancestorCaps)) next.ancestorCaps = state.ancestorCaps;
   if (state.tasks) next.tasks = state.tasks;
+  // A page loaded mid-wait shows it too (X-69c). Absent (an older server)
+  // leaves the bus's word alone.
+  if (state.wait !== undefined) next.wait = state.wait ? activeWait(state.wait, Date.now()) : null;
+  // A wait is a tool call: no model request is in flight to look hung. Not
+  // running, there is no round at all; otherwise the bus's word stands.
+  if (state.status !== "running") next.toolRound = false;
+  else if (state.wait) next.toolRound = true;
   if (state.queue) next.queue = state.queue;
   if (state.todos) next.todos = state.todos;
   if (state.triggerMode) next.triggerMode = state.triggerMode;
@@ -308,6 +327,53 @@ export function applyViewState(s: SessionSlice, state: SessionState): SessionSli
   if (state.modelMissing !== undefined) next.modelMissing = state.modelMissing;
   if (state.inViewConfigId !== undefined) next.inViewConfigId = state.inViewConfigId;
   return next;
+}
+
+/** How long a model request must go completely silent before the pane offers
+ *  to abandon and re-send it (D-57). Long enough that a model thinking hard,
+ *  or a slow first token on a cold route, never trips it. */
+export const HUNG_AFTER_MS = 20_000;
+
+/**
+ * "It looks hung" (D-57): how long the model request in flight has been
+ * silent, or null when it has not been silent long enough — or when no model
+ * request is in flight at all: at rest, or while tools run (X-69c), when a
+ * wait or a slow command is quiet by design and Retry would abort a healthy
+ * request the moment the next one starts. Measured from the slice's last
+ * event at the time of the call (X-69c R2), never from a figure ticked
+ * earlier: the `assistant-start` that ends a tool round is itself an event,
+ * so the first render of the next request starts its clock at zero.
+ */
+export function hungFor(s: SessionSlice, now: number): number | null {
+  if (!s.working || s.toolRound) return null;
+  const quiet = now - s.lastEventAt;
+  return quiet > HUNG_AFTER_MS ? quiet : null;
+}
+
+/**
+ * Is the turn under way, as far as Stop is concerned (X-69c R1)? The model
+ * thinking, its tools running (a wait included), or a foreground command.
+ * The pane adds its sub-agents' work (H-22a), which a slice cannot see.
+ */
+export function turnActive(s: SessionSlice): boolean {
+  return s.working || s.wait !== null || s.tasks.some((t) => !t.background);
+}
+
+/**
+ * "Busy" = the agent can't take a fresh Send right now (D-34): the turn is
+ * under way (see {@link turnActive}) or a prompt or fault is open. While busy,
+ * the composer queues instead of sending. A background process (D-104)
+ * doesn't make it busy: the agent is free to talk while it runs.
+ */
+export function composerBusy(s: SessionSlice): boolean {
+  return (
+    turnActive(s) ||
+    s.pendingApproval !== null ||
+    s.pendingAsk !== null ||
+    s.pendingCompaction !== null ||
+    // A stalled write stops everything until it is retried or discarded (D-46).
+    s.persistenceFault !== null
+  );
 }
 
 /**
@@ -481,6 +547,9 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
     }
     case "task-end":
       return { ...s, tasks: s.tasks.filter((x) => x.id !== (e.task as TaskView).id) };
+    case "wait":
+      // A wait started, changed phase (the file appeared) or ended (X-69c).
+      return { ...s, wait: e.wait ? activeWait(e.wait as WaitView, Date.now()) : null, ...(e.wait ? { toolRound: true } : {}) };
     case "assistant-start":
       // The held turn begins → any pre-send compaction pause is resolved (a Skip
       // emits no `compacted`, so clear it here too). `parent` is the branch the
@@ -488,6 +557,7 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
       return {
         ...s,
         working: true,
+        toolRound: false,
         live: { text: "", reasoning: "" },
         liveParent: (e.parent as string | null) ?? null,
         pendingCompaction: null,
@@ -499,17 +569,25 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
       return { ...s, live: { ...(s.live ?? { text: "", reasoning: "" }), reasoning: (s.live?.reasoning ?? "") + (e.delta as string) } };
     case "text":
       return { ...s, live: { ...(s.live ?? { text: "", reasoning: "" }), text: (s.live?.text ?? "") + (e.delta as string) } };
-    case "assistant-end":
-      // The turn landed. If a backoff notice is still up it has been overtaken
-      // by events — retiring it is the difference between "that resolved" and a
-      // warning left hanging over a perfectly good answer.
+    case "assistant-end": {
+      // The model's reply landed. If it called tools the turn goes on — they
+      // run next, then the model is asked again — so the session is still
+      // working (X-69c R1): Stop stays live and the composer queues. Whatever
+      // ends the round says so itself (a pause, a Stop, an error, `idle`).
+      // If a backoff notice is still up it has been overtaken by events —
+      // retiring it is the difference between "that resolved" and a warning
+      // left hanging over a perfectly good answer.
+      const ended = s.entries.find((x) => x.id === e.entryId);
+      const tools = (ended?.toolCalls?.length ?? 0) > 0 || e.finishReason === "tool_calls";
       return {
         ...s,
-        working: false,
+        working: tools,
+        toolRound: tools,
         live: null,
         notice: s.noticeKind === "retrying" ? null : s.notice,
         noticeKind: s.noticeKind === "retrying" ? null : s.noticeKind,
       };
+    }
     case "context": {
       // The meter's live reading (X-24), announced per round trip. Window and
       // threshold ride along when known so a tab that joined mid-thread can draw
@@ -560,9 +638,19 @@ export function reduceEvent(s: SessionSlice, e: WireEvent): SessionSlice {
       // only after the session consumed or ended it — so all four retire.
       // (A persistence fault is a pause over a card, not an end to it, so that
       // one keeps them; recovery restores the card's own status.)
+      // At rest nothing is working and no wait is up (X-69c): whatever this
+      // tab missed — the end of a wait, a tool round that ended the turn with
+      // no event of its own — the status settles it. `running` is the
+      // snapshot's rule too (a turn resumed after an approval runs its tools).
+      const rested =
+        status === "idle" || status === "halted"
+          ? { wait: null, working: false, toolRound: false }
+          : status === "running"
+            ? { working: true }
+            : {};
       return ["running", "queued", "idle", "halted"].includes(status)
-        ? { ...next, pendingAsk: null, pendingApproval: null, pendingStall: null, pendingCompaction: null }
-        : next;
+        ? { ...next, ...rested, pendingAsk: null, pendingApproval: null, pendingStall: null, pendingCompaction: null }
+        : { ...next, ...rested };
     }
     case "settled":
       // The turn came to rest (P9c) — `finished` dims a sub-agent's dot.

@@ -12,7 +12,7 @@ import { RE2JS } from "re2js";
 import { readProcess, waitProcess, type WaitPattern } from "./process-read.js";
 import { waitFile } from "./file-follow.js";
 import { describeState, formatDuration, type ProcessStream, type TaskRegistry } from "./task-registry.js";
-import type { FilePreview, StdinPreview, Tool, ToolContext, ToolPreview, ToolResult } from "./types.js";
+import type { FilePreview, StdinPreview, Tool, ToolContext, ToolPreview, ToolResult, WaitNotice, WaitStatus } from "./types.js";
 
 const MAX_READ_CHARS = 100_000;
 const MAX_GLOB = 500;
@@ -227,6 +227,45 @@ function waitArgs(args: Record<string, unknown>): WaitArgs | ToolResult | undefi
     return err(`read_file 'wait' is seconds (0 or more; fractions are fine) or "forever"`);
   }
   return { waitMs: Math.round(w * 1000), patterns };
+}
+
+/**
+ * The pane's word on a wait (X-69c). Nothing is said until the wait reports
+ * that it is really waiting (`show`), so a wait the first check answers, a
+ * refusal and a one-check search (`wait: 0`) never flash a status; `end` runs
+ * however the call ends. The clock starts when the call began, so a file that
+ * appears partway through keeps counting rather than starting over.
+ */
+function waitNotices(
+  ctx: ToolContext,
+  base: Pick<WaitStatus, "target" | "stream">,
+  wait: WaitArgs,
+): { show(kind: WaitStatus["kind"]): void; end(): void } {
+  const startedAt = Date.now();
+  const deadline = wait.waitMs === "forever" ? null : startedAt + wait.waitMs;
+  const patterns = wait.patterns.map((p) => ({ source: p.source, caseless: p.param === "iuntil" }));
+  let notice: WaitNotice | undefined;
+  let ended = false;
+  return {
+    show(kind) {
+      if (ended || wait.waitMs === 0 || !ctx.onWait) return;
+      const status: WaitStatus = { kind, ...base, patterns, startedAt, deadline };
+      try {
+        if (notice) notice.update(status);
+        else notice = ctx.onWait(status);
+      } catch {
+        /* the status line is a courtesy: it must not cost the wait */
+      }
+    },
+    end() {
+      ended = true;
+      try {
+        notice?.end();
+      } catch {
+        /* as above */
+      }
+    },
+  };
 }
 
 /** How long `delete_file(process:)` waits for the killed tree to finish before
@@ -491,19 +530,29 @@ function readFileTool(options: FileToolsOptions): Tool {
         const wait = waitArgs(args);
         if (wait && "content" in wait) return wait;
         if (wait) {
-          return waitProcess(
-            ctx.tasks,
-            {
-              id: id.trim(),
-              stream: stream as ProcessStream,
-              ...(offset !== undefined ? { offset } : {}),
-              ...(limit !== undefined ? { limit } : {}),
-              maxChars: MAX_READ_CHARS,
-              waitMs: wait.waitMs,
-              patterns: wait.patterns,
-            },
-            ctx.interrupts,
+          const notices = waitNotices(
+            ctx,
+            { target: id.trim(), ...(stream !== "combined" ? { stream: stream as "stdout" | "stderr" } : {}) },
+            wait,
           );
+          try {
+            return await waitProcess(
+              ctx.tasks,
+              {
+                id: id.trim(),
+                stream: stream as ProcessStream,
+                ...(offset !== undefined ? { offset } : {}),
+                ...(limit !== undefined ? { limit } : {}),
+                maxChars: MAX_READ_CHARS,
+                waitMs: wait.waitMs,
+                patterns: wait.patterns,
+                onWatch: () => notices.show("process"),
+              },
+              ctx.interrupts,
+            );
+          } finally {
+            notices.end();
+          }
         }
         return readProcess(ctx.tasks, {
           id: id.trim(),
@@ -528,19 +577,26 @@ function readFileTool(options: FileToolsOptions): Tool {
       if (!r.ok) return err(r.reason);
       const windowed = offset !== undefined || limit !== undefined;
       if (wait) {
-        return waitFile(
-          ctx.files,
-          {
-            path: p,
-            resolve: () => ctx.sandbox.resolve(p, "read"),
-            ...(offset !== undefined ? { offset } : {}),
-            ...(limit !== undefined ? { limit } : {}),
-            maxChars: MAX_READ_CHARS,
-            waitMs: wait.waitMs,
-            patterns: wait.patterns,
-          },
-          ctx.interrupts,
-        );
+        const notices = waitNotices(ctx, { target: p }, wait);
+        try {
+          return await waitFile(
+            ctx.files,
+            {
+              path: p,
+              resolve: () => ctx.sandbox.resolve(p, "read"),
+              ...(offset !== undefined ? { offset } : {}),
+              ...(limit !== undefined ? { limit } : {}),
+              maxChars: MAX_READ_CHARS,
+              waitMs: wait.waitMs,
+              patterns: wait.patterns,
+              onAppearWait: () => notices.show("appear"),
+              onWatch: () => notices.show("file"),
+            },
+            ctx.interrupts,
+          );
+        } finally {
+          notices.end();
+        }
       }
       try {
         // What is this, actually? Decided from a sample before any decode (P8a,

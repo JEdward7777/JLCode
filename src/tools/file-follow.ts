@@ -349,6 +349,9 @@ export interface FileWaitRequest extends WaitRequest {
   /** The workspace fence for this path (`ctx.sandbox.resolve(path, "read")`):
    *  run when the call begins and again when a missing file appears. */
   resolve(): Resolved;
+  /** Called when the wait starts waiting for a missing file to appear
+   *  (X-69c); `onWatch` follows if it does. */
+  onAppearWait?: () => void;
 }
 
 /**
@@ -396,6 +399,11 @@ export async function waitFile(
         `offset ${req.offset} is past the end of ${req.path}, which does not exist yet — a wait on a file that ` +
           `has yet to appear starts at its first line (leave offset out, or use 1)`,
       );
+    }
+    try {
+      req.onAppearWait?.();
+    } catch {
+      /* the status line is a courtesy */
     }
     const a = await appearance(req, abs, pollMs, interrupts);
     if ("content" in a) return a;
