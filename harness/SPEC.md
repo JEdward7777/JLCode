@@ -518,22 +518,43 @@ Note: **jsdom is a DOM without a rendering engine** and cannot screenshot; the r
 **Playwright/Puppeteer** (headless Chromium). Much of this can be driven from the command line,
 so it may not need to be a first-class agent tool — possibly just shell commands. Decide later.
 
-## 18. Future direction: remote control / fleet view (forward constraint)
+## 18. Remote control / fleet view — the Cloudflare proxy (designed, D-122)
 
-**Not implemented now.** Recorded so we don't build in a way that makes it hard later.
+**Designed 2026-12-20 (D-122); build plan in ROADMAP "X-05".** Joshua wants to oversee every
+running JLCode instance from one place, his phone included: see **all instances and which are
+awaiting input**, and interact with any of them. Others may use a proxy he hosts, or host their own.
 
-Eventually Joshua wants to oversee many running JLCode instances remotely — likely a
-separate project or subfolder running a **proxy** (e.g. on Cloudflare) that shows **all
-instances and which ones are awaiting user input**, and lets him interact remotely.
+**Shape.** A separate project in `proxy/` (Cloudflare Worker + one Durable Object per person).
+JLCode **dials out** to it; nothing on a machine is exposed to the internet.
 
-Forward constraints this implies (respect them; don't build them yet):
+- **Local JLCode is unchanged unless asked.** `serve --fleet` starts a connector that opens an
+  outbound WebSocket to the proxy and answers each relayed request in-process with the existing
+  Hono app (`app.fetch`), SSE included. The server stays on localhost with no password (§20). With
+  no `--fleet`, none of this runs. The proxy relays every route; it never starts an instance.
+- **Configure once.** `jlcode fleet pair <url>` pairs a machine with a person's account (a short
+  code approved in the browser while signed in). The URL and a per-machine token go in the
+  OS-level config store; afterwards `serve --fleet` takes no arguments.
+- **People sign in with GitHub OAuth.** A self-hoster registers their own GitHub OAuth app.
+- **Each person sees only their machines**, because each person's browser and machines reach only
+  that person's Durable Object.
+- **Identity:** an instance id per (machine, workspace), kept locally; display name `host · folder`
+  by default (`--name` overrides), **renamable on the proxy**.
+- **Status:** the connector pushes a small status summary (sessions, busy, **awaiting input**),
+  which drives the fleet page's badges and, later, notifications (§19).
+- **UI:** a fleet page with a strip of instance tabs (back + dropdown on a phone) framing the
+  selected instance's own, unchanged JLCode page in an iframe. Offline instances show greyed.
+- **The proxy stores no conversation content** — only identity, hashed machine tokens, names and
+  last status.
+- **Free plan.** The design must fit Cloudflare's Workers Free plan: hibernating machine sockets,
+  streams only while someone is watching, batched events, chunked large bodies (D-122 (l)).
 
-- The core already emits structured events over a transport-agnostic bus (§11) — keep it
-  that way so a remote proxy is "just another frontend/subscriber," not a rewrite.
-- An instance should have a **stable identity** and an observable **status**, especially an
-  explicit **"awaiting input"** state (from the ask-user pause, §13, and approval prompts, §6).
-- Avoid hard-wiring the UI to a single local browser session; assume input/approvals may
-  arrive from elsewhere.
+Constraints this puts on the main app (respect them now):
+
+- **JLCode works mounted under any path prefix** — no root-absolute URLs in the web client, links
+  or cookies. A service or a self-hoster rarely gives it its own domain.
+- The core keeps emitting structured events over a transport-agnostic bus (§11), so the proxy is
+  "just another subscriber," and input/approvals may arrive from elsewhere.
+- **"Awaiting input"** (ask-user §13, approvals §6) stays an explicit, observable status.
 
 ## 19. Attention notifications (push)
 

@@ -24,6 +24,14 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-20 (X-05 designed — the Cloudflare fleet proxy; nothing built).** **Next free ids: D-123, X-70, H-50.**
+>
+> Designed with Joshua in two question rounds and recorded as **D-122**, SPEC §18 (rewritten) and the ROADMAP section
+> "X-05". JLCode dials out over a WebSocket to a Durable Object per person; people sign in with GitHub OAuth; machines
+> pair once (`jlcode fleet pair <url>`) and connect with `serve --fleet`; the fleet page frames each instance's own
+> page in an iframe; the proxy stores no conversations and must fit the Workers Free plan. **Next: X-05a** (JLCode
+> serves under any path prefix) after **X-05·0** (the plan reviewed into a settled design). Run as the ratchet (Joshua), stop point X-05d pushed.
+
 > **Resume block — 2026-12-18 (X-69 ✅ complete — X-69c, the pane shows an active wait; ratchet run done).** **Next free ids: D-122, X-70, H-50.**
 >
 > X-69c (D-121; R1–R2 FIX → R3 CLEAN): while a `read_file` wait lasts, the working-word line reads "waiting on <target> for <pattern|new lines> · <elapsed>" or "waiting for <path> to appear…", with the deadline in the hover; it survives a reload and clears on every way a wait ends. Fixed on the way (pre-existing, exposed by the line): a turn now stays *working* through its tool rounds, so Stop stays live, the composer queues, and a background tab no longer blips "idle" on every tool round; "looks hung" is measured at render time and never counts tool-round silence. Free tiers green: **1794**. Filed H-48 (long unbroken messages scroll the transcript sideways) and H-49 (a pre-send compaction shows the hung banner, whose Retry errors). **X-69 is complete** (a, b, c). Later addition noted in the design: background waits on several things at once.
@@ -3120,6 +3128,60 @@ note for files once waited on. Reuses (a)'s interrupt plumbing and result wordin
 While a wait lasts, the pane's status line says what is being waited on, the pattern and for how long ("waiting on p3
 for /listening on/i · 2m", "waiting on logs/app.log for new lines · 40s", "waiting for report.json to appear · 12s").
 Uncluttered: the status line, not a new panel. Peek in a real browser; VISUAL-LOG entry.
+
+## X-05 — the Cloudflare fleet proxy (designed 2026-12-20, D-122; nothing built)
+
+**Spec:** SPEC §18 and D-122 (a)–(l). **Next free ids at design time:** D-123, X-70, H-50. Slices in order; each
+leaves something that runs. (a) and (b) are main-app work at the free tiers; (c)–(d) live in `proxy/` and test
+locally against the Workers runtime (Miniflare / `@cloudflare/vitest-pool-workers`, still no network, still free).
+**Deploying** needs Joshua's Cloudflare account and a GitHub OAuth app he registers — his step, with a written
+checklist from (c).
+
+**Run as the ratchet** (Joshua, 2026-12-20), **slice 0 first: the plan itself.** **Stop point:** X-05d committed
+and pushed; deploying (outward-facing) and X-05e are not in the run. Free tiers only.
+
+### X-05·0 — the plan: a settled design, reviewed until clean (docs only)
+An implementer turns D-122 + SPEC §18 into **DECISIONS "X-05 — fleet proxy: settled design"**, concrete enough that
+(a)–(d) need no design calls of their own: the inventory of every root-absolute URL/cookie/link in the main app
+(from the code, not memory); the wire protocol between connector and DO (or the library chosen for it, with why);
+the proxy's routes (sign-in, OAuth callback, pairing start/poll/approve, `/i/<instanceId>/…`, fleet page, rename,
+revoke); the DO's SQLite schema; the status summary's shape; the pairing flow step by step; the connector's
+lifecycle (connect, reconnect, cancel, batching, chunking); security of many instances framed under one origin
+(cookies, CSRF, clickjacking, token handling); the free-tier budget arithmetic; how each slice is tested without
+network or a paid tier. It may sharpen the slice texts below; it must not contradict D-122 without flagging it.
+Fresh reviewers check it against the code and Cloudflare's docs until a round is CLEAN.
+
+### X-05a — JLCode serves under any path prefix (main app, Tier-0 + peek)
+Make every URL the web client and server hand out relative or base-aware: `fetch`/`EventSource` in `web/src/api.ts`,
+the Vite `base`, `?c=` links (D-115), minted `file_url` links (D-118), attachment URLs, the auth cookie's `Path`, the
+one-hit sign-in URL. Test by serving through a small prefix-stripping proxy in a Tier-0 test (`/x/y/` → the app) and
+asserting no request escapes the prefix; peek through it in a real browser. Useful on its own: a self-hoster or a
+service rarely gives JLCode its own domain.
+
+### X-05b — instance identity, pairing and the connector (main app, Tier-0 against a fake relay)
+`jlcode fleet pair <url>` (device-code shape; stores url + machine token in the config store), `jlcode fleet unpair`,
+an instance id per (machine, workspace), `serve --fleet` and `--name`. The connector: outbound WebSocket, reconnect
+with backoff, requests answered by `app.fetch` in-process, streamed bodies, cancel on the far side's close, ~50 ms
+event batching, chunking above the message limit, and a pushed status summary (sessions, busy, awaiting input) from
+`manager.subscribe()`. **First:** look for a maintained HTTP-over-WebSocket framing library (D-45) before writing
+one. Build-time calls to make and record: how a relayed request meets a `serve` bound outward with a password; two
+`serve`s of one workspace connected at once.
+
+### X-05c — the relay: Worker + a Durable Object per person (`proxy/`, local Workers runtime)
+GitHub OAuth sign-in (mainline library, e.g. `arctic`); the pairing approval page; per-person DO keyed by OAuth
+identity holding the roster (names, hashed machine tokens, last status/seen) in SQLite storage; the hibernation API
+for machine sockets; relay of `/i/<instanceId>/…` to the right connector with SSE streaming through; the Worker only
+authenticates and hands off. Tests: two people never see each other's machines; a revoked token is refused; a
+dropped browser cancels the relayed request. Ships a deploy checklist (wrangler, secrets, OAuth callback URL).
+
+### X-05d — the fleet page (`proxy/`, peek)
+Instance tabs with awaiting-input badges framing the selected instance's page in an iframe; back + dropdown on a
+phone; rename an instance; revoke a machine; offline instances greyed with last-seen. Peek in a real browser on a
+desktop and a phone-sized viewport; VISUAL-LOG entry.
+
+### X-05e — notifications from the proxy (later)
+One ntfy-style push per awaiting-input event, configured once per account, quiet while that instance's tab is in
+view (SPEC §19).
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
