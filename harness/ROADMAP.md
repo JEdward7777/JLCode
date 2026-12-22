@@ -24,6 +24,17 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-22 (X-05c ✅ — the relay: Worker + a Durable Object per person; ratchet, X-05d next).** **Next free ids: D-127, X-71, H-51.**
+>
+> X-05c (D-126; R1–R2 FIX → R3 CLEAN): `proxy/` is a deployable Cloudflare Worker — GitHub OAuth (`arctic`), a `Person`
+> DO per account holding the roster and the hibernatable machine and fleet-page sockets, the relay under
+> `/i/<id>/<pass>/` (pass-only, sandboxed, header allowlist, credit, cancel, liveness alarm, in-flight guard) and the
+> `Pairing` DO for typed codes; `proxy/DEPLOY.md` is the checklist. **Joshua's call: open sign-up by default**
+> (`ALLOWED_GITHUB_IDS="*"`, guard on at 8 h; a list of ids makes it private). Root fix on the way: the connector paces
+> big single-buffer bodies by credit. Green: root **1894**, `npm run test:proxy` **109**; `proxy/scripts/interop.mjs`
+> drove the real connector and CLI through `wrangler dev`. The fleet page is still a placeholder.
+> **Next: X-05d** (the fleet page — UI + peek). Ratchet stop point: X-05d pushed.
+
 > **Resume block — 2026-12-22 (X-05b ✅ — instance identity, pairing and the connector; ratchet, X-05c next).** **Next free ids: D-126, X-71, H-51.**
 >
 > X-05b (D-125; R1 CLEAN): `jlcode fleet pair <url>` pairs a machine by a typed device code (the secret is made locally,
@@ -3204,7 +3215,7 @@ Requests answered by `app.fetch(req, {[RELAYED]: true})`; streamed bodies with 5
 old socket, while a second `serve` of the same workspace gets 409, stays local and retries every 60 s. Tests
 against a fake relay (`ws` server speaking the codec), §11.
 
-### X-05c — the relay: Worker + a Durable Object per person (`proxy/`, local Workers runtime)
+### X-05c — the relay: Worker + a Durable Object per person (`proxy/`, local Workers runtime) ✅ *(2026-12-22, D-126 — R1–R2 FIX → R3 CLEAN; root 1894 + proxy 109 green; interop with the real connector through wrangler dev)*
 Per the settled design §2–§5, §9–§10, §12. `proxy/` with its own `package.json` and `wrangler.jsonc`: the Worker
 (route, cookie check, Origin check, GitHub OAuth via `arctic` limited to the required `ALLOWED_GITHUB_IDS`), the `Person` DO (SQLite roster, hibernatable machine
 and browser sockets, relay of `/i/<instanceId>/<pass>/…` authorized by the per-instance pass and never the cookie,

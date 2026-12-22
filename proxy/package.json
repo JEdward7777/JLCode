@@ -1,0 +1,28 @@
+{
+  "name": "jlcode-fleet-proxy",
+  "version": "0.0.0",
+  "description": "The JLCode fleet proxy: a Cloudflare Worker + a Durable Object per person (DECISIONS \"X-05 — fleet proxy: settled design\").",
+  "type": "module",
+  "private": true,
+  "author": "Joshua Lansford <Joshua@lansfords.com>",
+  "license": "MIT",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsc -p tsconfig.json --noEmit && vitest run"
+  },
+  "dependencies": {
+    "arctic": "^3.7.0",
+    "hono": "^4.13.28"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "@msw/cloudflare": "^0.2.0",
+    "msw": "^3.0.13",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.176.2"
+  }
+}

@@ -24,6 +24,7 @@
     "start": "node dist/cli.js",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:proxy": "node proxy/scripts/ensure-deps.mjs && npm --prefix proxy test",
     "prepare": "npm run build"
   },
   "dependencies": {

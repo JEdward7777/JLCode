@@ -487,6 +487,36 @@ describe("streaming: coalescing, chunking, credit, cancel (§2 Bodies, Flow cont
     expect(Math.max(...conn.chunkSizes)).toBeLessThanOrEqual(MAX_CHUNK_BYTES);
   });
 
+  it("a single 10 MiB buffer response never runs past the window plus one chunk", async () => {
+    const total = 10 * 1024 * 1024;
+    const source = new Uint8Array(total);
+    for (let i = 0; i < total; i++) source[i] = (i * 13) % 256;
+    // One whole buffer — as JLCode's file routes answer (`readFile` → `new Response(bytes)`).
+    const app = { fetch: () => new Response(source, { headers: { "content-type": "application/octet-stream" } }) };
+    connect(app);
+    const conn = await relay.conn(0);
+    const id = conn.request("GET", "/file");
+    await until(() => conn.bytes(id) >= CREDIT_WINDOW_BYTES, 5000, "first window");
+    await sleep(150);
+    expect(conn.bytes(id)).toBeLessThanOrEqual(CREDIT_WINDOW_BYTES + MAX_CHUNK_BYTES);
+    let granted = 0;
+    let worst = 0;
+    while (!conn.ended(id)) {
+      const have = conn.bytes(id);
+      worst = Math.max(worst, have - granted);
+      if (have > granted) {
+        conn.ws.send(encodeText({ t: "credit", id, bytes: have - granted }));
+        granted = have;
+      }
+      await sleep(5);
+    }
+    worst = Math.max(worst, conn.bytes(id) - granted);
+    expect(worst).toBeLessThanOrEqual(CREDIT_WINDOW_BYTES + MAX_CHUNK_BYTES);
+    // Byte compare: a deep `toEqual` over 10 MiB takes longer than the test.
+    expect(Buffer.compare(Buffer.from(conn.body(id)), Buffer.from(source))).toBe(0);
+    expect(Math.max(...conn.chunkSizes)).toBeLessThanOrEqual(MAX_CHUNK_BYTES);
+  });
+
   it("a cancel aborts the handler's stream and the request's signal", async () => {
     let aborted = false;
     let signalAborted = false;

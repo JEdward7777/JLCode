@@ -1,0 +1,36 @@
+// The fleet proxy (DECISIONS "X-05 — fleet proxy: settled design" §3, §12).
+// Secrets (GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET, SESSION_SECRET) are Worker
+// secrets — `wrangler secret put …`, or `.dev.vars` locally — never here.
+// Deploying: see DEPLOY.md.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "jlcode-fleet",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./public",
+    // No SPA fallback: an unknown path reaches the Worker (and its 404), and
+    // nothing under /i/, /auth/, /fleet/, /machine/ or /pair/ is ever an asset.
+    "not_found_handling": "none"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "PERSON", "class_name": "Person" },
+      { "name": "PAIRING", "class_name": "Pairing" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Person", "Pairing"] }],
+  "vars": {
+    // Open sign-up by default (Joshua, 2026-12-22): any GitHub account may sign
+    // in, and each person sees only their own machines (one Durable Object per
+    // person). For a private proxy, list numeric GitHub ids instead, e.g.
+    // "1234567,7654321" (https://api.github.com/users/<login> → "id").
+    // Removing the var entirely makes the proxy refuse every route (503).
+    "ALLOWED_GITHUB_IDS": "*",
+    // The in-flight guard: per person, hours a day with a relayed request in
+    // flight. ≈ 28 ÷ the number of heavy users (DEPLOY.md step 7).
+    "GUARD_HOURS_PER_DAY": "8"
+    // Never set DEV_SIGNIN here.
+  },
+  "observability": { "enabled": true }
+}

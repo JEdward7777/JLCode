@@ -110,6 +110,13 @@ across the cut). The partial-keep "reasoning survives compaction" tests arrive w
   `JLCODE_LIVE=1`), and are **selectable per target model** (run just Fable's, just Opus's).
   Nothing expensive ever fires by accident.
 - CI: Tiers 0+1 on every push; Tiers 2/3 on manual dispatch or a schedule.
+- **The fleet proxy (`proxy/`, X-05c) has its own suite: `npm run test:proxy`** — free (inside
+  `workerd` via `@cloudflare/vitest-plugin`, no network, no Cloudflare account), deliberately
+  **not** part of `npm test`. It runs `npm --prefix proxy ci` by itself only when
+  `proxy/package-lock.json` changed since the last install. **A slice that touches `proxy/`
+  commits only when both `npm run build && npm test` and `npm run test:proxy` are green.**
+  Optional, also free: `node proxy/scripts/interop.mjs` (after `npm run build`) drives the real
+  connector and CLI through the proxy under `wrangler dev` in local mode, all state in a temp dir.
 
 ### Operational rule (for the agent running tests)
 

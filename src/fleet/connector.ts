@@ -579,7 +579,10 @@ class FleetConnector implements Connector {
     await this.pump(link, entry, response.body);
   }
 
-  /** Stream a response body down the link: coalesced, chunked, credit-bound. */
+  /** Stream a response body down the link: coalesced, chunked, credit-bound.
+   *  Never more than the 1 MiB window plus one chunk unacknowledged — however
+   *  big a single read is (JLCode's file routes answer with one whole buffer,
+   *  which Node hands back in one read). */
   private async pump(link: Link, entry: Inflight, body: ReadableStream<Uint8Array>): Promise<void> {
     const id = entry.frame.id;
     const reader = body.getReader();
@@ -592,32 +595,56 @@ class FleetConnector implements Connector {
     let pendingBytes = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    /** Send what is buffered — all of it, or only whole 256 KiB chunks. */
-    const flush = (wholeChunksOnly = false): void => {
-      if (pendingBytes === 0) return;
-      const sendBytes = wholeChunksOnly ? pendingBytes - (pendingBytes % MAX_CHUNK_BYTES) : pendingBytes;
-      if (sendBytes === 0) return;
-      const all = concat(pending, pendingBytes);
-      for (let at = 0; at < sendBytes; at += MAX_CHUNK_BYTES) {
-        const part = all.subarray(at, Math.min(at + MAX_CHUNK_BYTES, sendBytes));
+    /** The first `n` buffered bytes, removed from the buffer (no whole-buffer copy). */
+    const take = (n: number): Uint8Array => {
+      const out = new Uint8Array(n);
+      let at = 0;
+      while (at < n) {
+        const head = pending[0]!;
+        const want = n - at;
+        if (head.byteLength <= want) {
+          out.set(head, at);
+          at += head.byteLength;
+          pending.shift();
+        } else {
+          out.set(head.subarray(0, want), at);
+          pending[0] = head.subarray(want);
+          at += want;
+        }
+      }
+      pendingBytes -= n;
+      return out;
+    };
+
+    /** Send buffered bytes one chunk at a time, waiting for credit whenever the
+     *  window is spent — all of them, or only whole 256 KiB chunks. */
+    const sendSome = async (wholeChunksOnly: boolean): Promise<void> => {
+      for (;;) {
+        if (entry.cancelled) return;
+        if (pendingBytes === 0 || (wholeChunksOnly && pendingBytes < MAX_CHUNK_BYTES)) break;
+        while (!entry.cancelled && entry.unacked >= CREDIT_WINDOW_BYTES) {
+          await new Promise<void>((resolve) => (entry.wakeCredit = resolve));
+        }
+        if (entry.cancelled) return;
+        const part = take(Math.min(MAX_CHUNK_BYTES, pendingBytes));
         this.send(link, encodeChunk(CHUNK_RESPONSE, id, part));
         entry.unacked += part.byteLength;
       }
-      const rest = all.subarray(sendBytes);
-      pending = rest.byteLength ? [rest] : [];
-      pendingBytes = rest.byteLength;
       if (pendingBytes === 0) {
         clearTimeout(timer);
         timer = undefined;
       }
     };
+    // One sender at a time: the coalescing timer and the read loop share it.
+    let sending: Promise<void> = Promise.resolve();
+    const flush = (wholeChunksOnly = false): Promise<void> => (sending = sending.then(() => sendSome(wholeChunksOnly)));
 
     try {
       for (;;) {
         // Flow control (§2): stop reading while the window is spent. Whatever
         // is buffered goes first, so the reader on the far side has it.
         if (entry.unacked + pendingBytes >= CREDIT_WINDOW_BYTES) {
-          flush();
+          await flush();
           while (!entry.cancelled && entry.unacked >= CREDIT_WINDOW_BYTES) {
             await new Promise<void>((resolve) => (entry.wakeCredit = resolve));
           }
@@ -629,25 +656,28 @@ class FleetConnector implements Connector {
         if (!value || value.byteLength === 0) continue;
         pending.push(value);
         pendingBytes += value.byteLength;
-        if (pendingBytes >= MAX_CHUNK_BYTES) flush(true);
+        if (pendingBytes >= MAX_CHUNK_BYTES) await flush(true);
+        if (entry.cancelled) return;
         if (pendingBytes > 0 && !timer) {
           timer = setTimeout(() => {
             timer = undefined;
-            if (!entry.cancelled) flush();
+            if (!entry.cancelled) void flush();
           }, this.timing.coalesceMs);
         }
       }
-      flush();
+      await flush();
+      if (entry.cancelled) return;
       link.inflight.delete(id);
       this.sendFrame(link, { t: "end", id });
     } catch (err) {
       if (entry.cancelled) return;
-      flush();
+      await flush().catch(() => {});
       link.inflight.delete(id);
       // After the head: the proxy aborts the browser's stream (§2 `error`).
       this.sendFrame(link, { t: "error", id, message: (err as Error).message ?? String(err) });
     } finally {
       clearTimeout(timer);
+      pending = [];
     }
   }
 
