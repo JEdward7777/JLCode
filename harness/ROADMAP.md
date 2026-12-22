@@ -24,6 +24,22 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-22 (the fleet is live — deployed, signed in, paired; post-deploy sign-in fixes).** **Next free ids: D-129, X-73, H-53.**
+>
+> Walked Joshua through `proxy/DEPLOY.md`: the proxy is live at `https://jlcode-fleet.hootowl7777-cloud.workers.dev`
+> (open sign-up, guard 8 h), its three secrets set via a hidden-dialog script straight into `wrangler secret put`
+> (never on disk or in the transcript), Joshua signed in on desktop and phone, machine "Oliver" paired as
+> JEdward7777 and connected with `serve --fleet`. **Found live:** GitHub's token endpoint answers **429 with
+> `Retry-After: 300`** ("Access to this site has been…") after several sign-ins close together — the first attempts
+> of the day and the phone. Fixed and deployed (`e37f33c`, `7765d6b`, `f383c35`, `29d38bb`): our own token exchange
+> with a distinctive User-Agent; a 429 is **not** retried server-side; the busy page states GitHub's wait, counts it
+> down and retries by itself (≤ 3 per tab per 30 min); every sign-in failure page links to a fresh sign-in; the log
+> carries GitHub's status, headers and body. Proxy tests **144**. **Next, in Joshua's order of interest:** **X-72**
+> restyle the pairing page (`proxy/public/pair.html`/`pair.css` is bare — white, default controls — beside the dark
+> fleet page); H-52 (compaction saves cut-off summaries — fix soon); X-05e (notifications from the proxy); pair
+> Joshua's other machines; X-70; H-50, H-51. Redeploy after any `proxy/` change: `cd proxy && npx wrangler deploy`
+> (Joshua is logged in; deploying his proxy is his call each time unless he says otherwise).
+
 > **Resume block — 2026-12-22 (X-05f ✅ — JLCode looks right on a phone; the X-05 ratchet run is complete).** **Next free ids: D-129, X-72, H-53.**
 >
 > X-05f (D-128; R1 FIX → R2 CLEAN): JLCode's own page has a narrow layout at ≤ 640 px — the same at the root, under
