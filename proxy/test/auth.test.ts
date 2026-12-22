@@ -10,6 +10,7 @@ import { http, HttpResponse } from "msw";
 import { setupNetwork } from "@msw/cloudflare";
 import { mintSession, nowSeconds, SESSION_TTL_S } from "../src/auth";
 import { randomId } from "../../src/fleet/protocol";
+import { githubBusyText } from "../src/index";
 import {
   ORIGIN,
   call,
@@ -393,6 +394,12 @@ describe("GitHub OAuth (§3), mocked", () => {
     expect(agents.every((a) => a.startsWith("jlcode-fleet-proxy"))).toBe(true);
   });
 
+  it("words GitHub's Retry-After as seconds or minutes, or a few minutes without one", () => {
+    expect(githubBusyText(300)).toContain("about 5 minutes");
+    expect(githubBusyText(30)).toContain("about 30 seconds");
+    expect(githubBusyText(undefined)).toContain("a few minutes");
+  });
+
   it("does not retry a 429: one call, a 503 page saying to wait, and a fresh sign-in link", async () => {
     let calls = 0;
     network.use(http.post("https://github.com/login/oauth/access_token", () => { calls++; return new HttpResponse("slow down", { status: 429, headers: { "retry-after": "60" } }); }));
@@ -402,6 +409,7 @@ describe("GitHub OAuth (§3), mocked", () => {
     expect(calls).toBe(1);
     const html = await res.text();
     expect(html).toContain("GitHub is limiting sign-ins");
+    expect(html).toContain("about 60 seconds");
     expect(html).toContain(`href="/auth/github?next=%2F%3Fi%3Dabc"`);
   });
 

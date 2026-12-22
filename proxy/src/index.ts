@@ -200,6 +200,17 @@ async function signIn(c: Ctx, githubId: string, login: string, avatar: string | 
  *  answered that with 429 on the live deploy (2026-12-22). */
 export const GITHUB_USER_AGENT = "jlcode-fleet-proxy (+https://github.com/JEdward7777/JLCode)";
 
+/** The 429 page's sentence, with GitHub's own Retry-After when it sent one. */
+export function githubBusyText(retryAfterS?: number): string {
+  const wait =
+    retryAfterS === undefined
+      ? "a few minutes"
+      : retryAfterS < 90
+        ? `about ${Math.max(1, Math.round(retryAfterS))} seconds`
+        : `about ${Math.round(retryAfterS / 60)} minutes`;
+  return `GitHub asked this proxy to slow down sign-ins and to wait ${wait}. Please wait that long before trying again — an attempt in the meantime can extend the wait.`;
+}
+
 /** Attempts at the token exchange, and the longest wait honoured between them. */
 const TOKEN_ATTEMPTS = 3;
 const TOKEN_RETRY_MAX_MS = 2_000;
@@ -218,15 +229,18 @@ export async function exchangeGitHubCode(id: string, secret: string, code: strin
       body,
     });
     if (res.status === 429 || res.status >= 500) {
-      const why = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 160);
+      const why = (await res.text().catch(() => "")).replace(/\s+/g, " ").slice(0, 300);
       const hdr = ["retry-after", "cf-mitigated", "x-ratelimit-remaining", "x-ratelimit-reset"]
         .map((h) => (res.headers.get(h) ? `${h}=${res.headers.get(h)}` : ""))
         .filter(Boolean)
         .join(" ");
-      last = Object.assign(new Error(`GitHub token endpoint busy ${hdr} body=${JSON.stringify(why)}`), { status: res.status });
+      const after = Number(res.headers.get("retry-after"));
+      last = Object.assign(new Error(`GitHub token endpoint busy ${hdr} body=${JSON.stringify(why)}`), {
+        status: res.status,
+        retryAfterS: Number.isFinite(after) && after > 0 ? after : undefined,
+      });
       // A 429 is GitHub asking us to back off: hammering it with retries only extends the block.
       if (res.status === 429 || attempt === TOKEN_ATTEMPTS) break;
-      const after = Number(res.headers.get("retry-after"));
       await sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, TOKEN_RETRY_MAX_MS) : 500 * attempt);
       continue;
     }
@@ -298,7 +312,7 @@ app.get("/auth/github/callback", async (c) => {
     );
     const busy = (err as { status?: unknown }).status === 429;
     const res = busy
-      ? fixedResponse(request, 503, "github_busy", "GitHub is limiting sign-ins", "GitHub asked this proxy to slow down sign-ins. Wait a few minutes before trying again — each attempt in the meantime extends the wait.", retry)
+      ? fixedResponse(request, 503, "github_busy", "GitHub is limiting sign-ins", githubBusyText((err as { retryAfterS?: number }).retryAfterS), retry)
       : fixedResponse(request, 502, "github_failed", "Sign-in failed", "GitHub did not confirm the sign-in — try again.", retry);
     res.headers.append("set-cookie", clear);
     return res;
