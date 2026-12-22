@@ -105,12 +105,13 @@ function escapeHtml(text: string): string {
 
 /** A fixed page: a title and a line of text, escaped — machine-supplied text
  *  never reaches one, and nothing on it is markup but ours. */
-export function htmlPage(title: string, text: string): string {
+export function htmlPage(title: string, text: string, link?: { href: string; label: string }): string {
+  const action = link ? `<p><a href="${escapeHtml(link.href)}">${escapeHtml(link.label)}</a></p>` : "";
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
 <style>body{font:16px/1.5 system-ui,sans-serif;max-width:36rem;margin:4rem auto;padding:0 1rem;color:#222}h1{font-size:1.25rem}</style>
-</head><body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p></body></html>
+</head><body><h1>${escapeHtml(title)}</h1><p>${escapeHtml(text)}</p>${action}</body></html>
 `;
 }
 
@@ -122,10 +123,10 @@ export function jsonResponse(status: number, body: unknown, init: { headers?: He
 }
 
 /** A fixed proxy-route answer: a page for a navigation, JSON otherwise. */
-export function fixedResponse(request: Request, status: number, error: string, title: string, text: string): Response {
+export function fixedResponse(request: Request, status: number, error: string, title: string, text: string, link?: { href: string; label: string }): Response {
   if (!wantsHtml(request)) return jsonResponse(status, { error, message: text });
   const headers = addProxyHeaders(new Headers({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }));
-  return new Response(htmlPage(title, text), { status, headers });
+  return new Response(htmlPage(title, text, link), { status, headers });
 }
 
 /** A fixed answer under `/i/`: the same shapes, with relay headers instead. */

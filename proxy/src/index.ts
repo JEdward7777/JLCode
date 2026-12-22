@@ -195,6 +195,43 @@ async function signIn(c: Ctx, githubId: string, login: string, avatar: string | 
 
 // ── sign-in (§3) ─────────────────────────────────────────────────────────────
 
+/** Our own name on GitHub requests. arctic's token exchange sends the generic
+ *  "arctic" from Cloudflare's shared egress addresses, and GitHub's token endpoint
+ *  answered that with 429 on the live deploy (2026-12-22). */
+export const GITHUB_USER_AGENT = "jlcode-fleet-proxy (+https://github.com/JEdward7777/JLCode)";
+
+/** Attempts at the token exchange, and the longest wait honoured between them. */
+const TOKEN_ATTEMPTS = 3;
+const TOKEN_RETRY_MAX_MS = 2_000;
+
+/** Codes for an access token at GitHub's endpoint. Retries a 429 or 5xx briefly
+ *  (honouring Retry-After up to TOKEN_RETRY_MAX_MS); a code is single-use, but
+ *  GitHub does not consume one it refused to process. Throws with `status` /
+ *  `code` set for the callback's log line. */
+export async function exchangeGitHubCode(id: string, secret: string, code: string, redirectUri: string, sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms))): Promise<string> {
+  const body = new URLSearchParams({ client_id: id, client_secret: secret, code, redirect_uri: redirectUri });
+  let last: Error & { status?: number; code?: string } = new Error("no attempt");
+  for (let attempt = 1; attempt <= TOKEN_ATTEMPTS; attempt++) {
+    const res = await fetch("https://github.com/login/oauth/access_token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json", "user-agent": GITHUB_USER_AGENT },
+      body,
+    });
+    if (res.status === 429 || res.status >= 500) {
+      await res.body?.cancel();
+      last = Object.assign(new Error("GitHub token endpoint busy"), { status: res.status });
+      if (attempt === TOKEN_ATTEMPTS) break;
+      const after = Number(res.headers.get("retry-after"));
+      await sleep(Number.isFinite(after) && after > 0 ? Math.min(after * 1000, TOKEN_RETRY_MAX_MS) : 500 * attempt);
+      continue;
+    }
+    const data = (await res.json().catch(() => ({}))) as { access_token?: unknown; error?: unknown };
+    if (res.ok && typeof data.access_token === "string" && data.access_token) return data.access_token;
+    throw Object.assign(new Error("GitHub refused the code"), { status: res.status, code: typeof data.error === "string" ? data.error : undefined });
+  }
+  throw last;
+}
+
 function github(c: Ctx): GitHub | undefined {
   const { GITHUB_CLIENT_ID: id, GITHUB_CLIENT_SECRET: secret } = c.env;
   if (!id || !secret) return undefined;
@@ -227,17 +264,19 @@ app.get("/auth/github/callback", async (c) => {
   } catch {
     next = "/";
   }
+  // Every failure page offers a fresh start: reloading the callback URL replays a spent code.
+  const retry = { href: `/auth/github?next=${encodeURIComponent(next)}`, label: "Try signing in again" };
   const code = c.req.query("code");
   if (!code || !state || c.req.query("state") !== state) {
-    const res = fixedResponse(request, 400, "bad_state", "Sign-in failed", "The sign-in link expired or did not match — try signing in again.");
+    const res = fixedResponse(request, 400, "bad_state", "Sign-in failed", "The sign-in link expired or did not match — try signing in again.", retry);
     res.headers.append("set-cookie", clear);
     return res;
   }
   let user: { id?: unknown; login?: unknown; avatar_url?: unknown };
   try {
-    const tokens = await gh.validateAuthorizationCode(code);
+    const accessToken = await exchangeGitHubCode(c.env.GITHUB_CLIENT_ID!, c.env.GITHUB_CLIENT_SECRET!, code, `${new URL(c.req.url).origin}/auth/github/callback`);
     const res = await fetch("https://api.github.com/user", {
-      headers: { authorization: `Bearer ${tokens.accessToken()}`, "user-agent": "jlcode-fleet-proxy", accept: "application/vnd.github+json" },
+      headers: { authorization: `Bearer ${accessToken}`, "user-agent": GITHUB_USER_AGENT, accept: "application/vnd.github+json" },
     });
     if (!res.ok) throw new Error(`GitHub /user answered ${res.status}`);
     user = (await res.json()) as typeof user;
@@ -252,7 +291,7 @@ app.get("/auth/github/callback", async (c) => {
       typeof e.code === "string" ? `code=${e.code}` : "",
       typeof e.description === "string" ? `description=${e.description.slice(0, 200)}` : "",
     );
-    const res = fixedResponse(request, 502, "github_failed", "Sign-in failed", "GitHub did not confirm the sign-in — try again.");
+    const res = fixedResponse(request, 502, "github_failed", "Sign-in failed", "GitHub did not confirm the sign-in — try again.", retry);
     res.headers.append("set-cookie", clear);
     return res;
   }
