@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync, chmodSync } from "n
 import path from "node:path";
 import type { JlcodePaths } from "../paths.js";
 import { resolvePaths } from "../paths.js";
-import { CONFIG_VERSION, type AuthConfig, type Config, type ModelConfig } from "./types.js";
+import { CONFIG_VERSION, type AuthConfig, type Config, type FleetConfig, type ModelConfig } from "./types.js";
 
 export function defaultConfig(): Config {
   return { version: CONFIG_VERSION, modelConfigs: [], folderBindings: {}, autoSafeAllowlist: [] };
@@ -74,6 +74,7 @@ function normalize(raw: unknown): Config {
     if (Array.isArray(list)) folderRecents[dir] = list.filter((x): x is string => typeof x === "string");
   }
   const auth = normalizeAuth(r.auth);
+  const fleet = normalizeFleet(r.fleet);
   return {
     version: typeof r.version === "number" ? r.version : CONFIG_VERSION,
     modelConfigs,
@@ -84,6 +85,10 @@ function normalize(raw: unknown): Config {
       ? r.autoSafeAllowlist.filter((c): c is string => typeof c === "string")
       : [],
     ...(auth ? { auth } : {}),
+    // Listed, because this function rebuilds the document field by field: a
+    // block it doesn't name is dropped on the next save (the D-68 trap) — and a
+    // dropped pairing is a machine that silently leaves the fleet.
+    ...(fleet ? { fleet } : {}),
     prefs: r.prefs as Config["prefs"],
   };
 }
@@ -99,6 +104,30 @@ function normalizeAuth(raw: unknown): AuthConfig | undefined {
     salt: r.salt,
     cookieSecret: r.cookieSecret,
     updatedAt: typeof r.updatedAt === "string" ? r.updatedAt : new Date().toISOString(),
+  };
+}
+
+/** Coerce the fleet pairing block (X-05b). Dropped unless the essentials a
+ *  connector needs are present; anything else in it is carried verbatim
+ *  (pass-through, as D-68 settled for model configs), and an instance entry
+ *  without an id is dropped — a fresh one is simply made at the next serve. */
+function normalizeFleet(raw: unknown): FleetConfig | undefined {
+  const r = asRecord(raw);
+  if (typeof r.url !== "string" || typeof r.token !== "string") return undefined;
+  const instances: FleetConfig["instances"] = {};
+  for (const [dir, entry] of Object.entries(asRecord(r.instances))) {
+    const e = asRecord(entry);
+    if (typeof e.id === "string" && e.id) {
+      instances[dir] = { ...e, id: e.id, createdAt: typeof e.createdAt === "string" ? e.createdAt : "" };
+    }
+  }
+  return {
+    ...(r as Partial<FleetConfig>),
+    url: r.url,
+    token: r.token,
+    account: typeof r.account === "string" ? r.account : "",
+    pairedAt: typeof r.pairedAt === "string" ? r.pairedAt : "",
+    instances,
   };
 }
 

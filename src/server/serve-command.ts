@@ -37,6 +37,8 @@ import {
   type AuthSecrets,
 } from "./auth.js";
 import type { AuthConfig } from "../config/types.js";
+import { startConnector, type Connector } from "../fleet/connector.js";
+import { fleetForServe } from "../fleet/identity.js";
 
 const DEFAULT_PORT = 4517;
 const DEFAULT_HOST = "127.0.0.1";
@@ -67,6 +69,18 @@ export async function runServe(args: string[]): Promise<number> {
     process.stderr.write(`--config ${pinned} matches no model config. Drop --config to start without one and add it in the browser.\n`);
     return 1;
   }
+
+  // The fleet (X-05b, settled design §8). `--fleet` without a pairing fails
+  // loudly — an explicit request that cannot be honoured, as D-56 treats an
+  // explicit port. An unreachable proxy is not fatal: that is the connector's
+  // to retry while this instance serves locally. Without `--fleet` none of the
+  // fleet code runs.
+  const fleetSetup = fleetForServe(flags, paths, cwd);
+  if (fleetSetup.error) {
+    process.stderr.write(`${fleetSetup.error}\n`);
+    return 1;
+  }
+  const fleet = fleetSetup.fleet;
   const resolveConfig = () => {
     const cfg = loadConfig(paths);
     return (pinnedId ? cfg.modelConfigs.find((c) => c.id === pinnedId) : undefined) ?? resolveForCwd(cfg, cwd);
@@ -209,7 +223,7 @@ export async function runServe(args: string[]): Promise<number> {
   }
   // eslint-disable-next-line prefer-const
   let closeServer = (): void => {};
-  const { app, restoreLive } = createServer({
+  const { app, manager, restoreLive } = createServer({
     resolveConfig,
     newSession,
     retargetSession,
@@ -289,11 +303,28 @@ export async function runServe(args: string[]): Promise<number> {
   const address = server.address();
   const boundPort = typeof address === "object" && address ? address.port : port;
   if (boundPort !== port) process.stderr.write(`port ${port} is in use — using ${boundPort} instead\n`);
+  // On the fleet only once the local socket is up: a relayed request is
+  // answered by the same app, in-process (§8 *Where it plugs in*).
+  const connector: Connector | undefined = fleet
+    ? startConnector({
+        app,
+        manager,
+        fleet,
+        name: fleet.name,
+        version: getVersion(),
+        log: (line) => process.stderr.write(`${line}\n`),
+      })
+    : undefined;
   // One teardown for both `/shutdown` and Ctrl-C (H-03) — see shutdown.ts for
   // why the sockets have to be forced closed as well as flushed.
   const { shutdown, isShuttingDown } = createShutdown({
     server,
-    flush: () => Promise.all([store.flush(), debugJournal.flush(), mcp.close()]),
+    // The fleet socket closes first, so a `/shutdown` relayed through the
+    // proxy also tears it down cleanly.
+    flush: async () => {
+      await connector?.close();
+      return Promise.all([store.flush(), debugJournal.flush(), mcp.close()]);
+    },
     onError: (err) => {
       log.error("shutdown: unwritten records were lost", { err });
       process.exitCode = 1;
@@ -328,6 +359,7 @@ export async function runServe(args: string[]): Promise<number> {
         : []),
       `  ${client}`,
       ...authLines,
+      ...(fleet ? [``, `fleet: ${fleet.url} as "${fleet.name}" (instance ${fleet.instanceId.slice(0, 8)})`] : []),
       ``,
       `  curl -s ${base}/health`,
       `  curl -sX POST ${base}/shutdown        # stop the server (no UI button; curl-only)`,

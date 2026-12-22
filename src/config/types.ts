@@ -196,6 +196,23 @@ export interface AuthConfig {
   updatedAt: string;
 }
 
+/** This machine's pairing with a fleet proxy (X-05b, settled design §7). Absent
+ *  until `jlcode fleet pair`; `fleet unpair` removes it. The token is a secret
+ *  like the OpenRouter keys, and shares the file's chmod-600 protection. */
+export interface FleetConfig {
+  /** The proxy's origin, e.g. `https://fleet.example.workers.dev` (no trailing slash). */
+  url: string;
+  /** `jlf1.<ownerKey>.<machineId>.<secret>` — never printed. */
+  token: string;
+  /** The GitHub login that approved the pairing, shown by `jlcode fleet`. */
+  account: string;
+  pairedAt: string;
+  /** Absolute working directory → this workspace's instance id, made at its
+   *  first `serve --fleet` (keyed like `folderBindings`). Pairing again clears
+   *  it, so a new pairing never inherits an old id. */
+  instances: Record<string, { id: string; createdAt: string }>;
+}
+
 /** The whole config-store document. */
 export interface Config {
   version: number;
@@ -214,5 +231,7 @@ export interface Config {
   autoSafeAllowlist: string[];
   /** Outward-serve auth (D-40); absent until a password is provisioned. */
   auth?: AuthConfig;
+  /** Fleet pairing (X-05b); absent until `jlcode fleet pair`. */
+  fleet?: FleetConfig;
   prefs?: Record<string, unknown>;
 }

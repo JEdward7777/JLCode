@@ -73,6 +73,12 @@ export class SessionManager {
     return () => this.listeners.delete(listener);
   }
 
+  /** How many subscribers the bus has — a leak check: every `/events` stream,
+   *  local or relayed through the fleet (X-05b), must unsubscribe when it ends. */
+  get listenerCount(): number {
+    return this.listeners.size;
+  }
+
   private broadcast(frame: ManagerFrame): void {
     for (const listener of this.listeners) listener(frame);
   }

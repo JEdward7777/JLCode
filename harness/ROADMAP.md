@@ -24,6 +24,18 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-22 (X-05b ✅ — instance identity, pairing and the connector; ratchet, X-05c next).** **Next free ids: D-126, X-71, H-51.**
+>
+> X-05b (D-125; R1 CLEAN): `jlcode fleet pair <url>` pairs a machine by a typed device code (the secret is made locally,
+> only its hash is sent; the approving login is printed prominently), `fleet unpair` and `fleet` (status) round it out,
+> and `Config.fleet` survives `normalize`. `serve --fleet [--name …]` starts `src/fleet/connector.ts` on `ws`: requests
+> come down the framing of `src/fleet/protocol.ts` (dependency-free, for `proxy/` to import) and are answered in-process
+> by `app.fetch(req, {[RELAYED]: true})`, which skips an outward serve's password guard; bodies stream coalesced,
+> chunked and credit-bound; cancel, keepalive, backoff and the stop conditions are in; the agent-neutral status summary
+> is pushed on change. Tested against a fake relay and a fake pairing endpoint. Free tiers green: **1893**.
+> **Next: X-05c** (the relay — Worker + a `Person` DO per person — in `proxy/`, local Workers runtime). Ratchet stop
+> point: X-05d pushed. Still pending: Joshua's confirmation of the required `ALLOWED_GITHUB_IDS` allowlist (D-123).
+
 > **Resume block — 2026-12-22 (X-05a ✅ — JLCode serves under any path prefix; ratchet, X-05b next).** **Next free ids: D-125, X-71, H-50.**
 >
 > X-05a (D-124; R1 CLEAN): every URL the client and server hand out is document-relative (`api.ts`, Vite `base: "./"`,
@@ -3181,7 +3193,7 @@ that records escapes, which must be zero, plus the bus re-open (backoff unit tes
 proxy); `peek up --prefix /x/y/` for a real-browser look. Useful on its own: a
 self-hoster or a service rarely gives JLCode its own domain.
 
-### X-05b — instance identity, pairing and the connector (main app, Tier-0 against a fake relay)
+### X-05b — instance identity, pairing and the connector (main app, Tier-0 against a fake relay) ✅ *(2026-12-22, D-125 — R1 CLEAN; 1893 green)*
 Per the settled design §2, §6–§8. The library search is done (custom framing, §2): `src/fleet/protocol.ts` (the
 codec, dependency-free, shared with `proxy/`), `src/fleet/connector.ts` on `ws`, the status summary from
 `manager.subscribe()`, `jlcode fleet pair <url>` / `fleet unpair` / `fleet` (device-code shape; `Config.fleet` in the
@@ -3233,6 +3245,7 @@ view (SPEC §19).
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
+- **H-50 — `npm install` reports audit vulnerabilities and an esbuild install-scripts warning.** Found 2026-12-22 by the X-05b implementer while adding `ws`; **OPEN, pre-existing, low; not investigated.** `npm install` prints "21 vulnerabilities (2 low, 9 moderate, 7 high, 3 critical)" and "esbuild@0.28.1 (postinstall) … not yet covered by allowScripts". Fix: run `npm audit` to see which are runtime deps reachable from `dist` (most are likely dev-only), bump or override those; approve esbuild's install script (`npm install-scripts approve esbuild`) or confirm the build doesn't need it.
 - **H-49 — a pre-send compaction shows the "looks hung" banner, and its Retry errors.** Found 2026-12-18 by the X-69c R3 review; **OPEN, pre-existing, low.** A compaction at the start of a turn runs with `working` true and no tool round, so after 20 s the banner offers Retry, which throws "No model request is in flight" (`streaming` is false during compaction). Mid-turn compaction no longer shows it since D-121. Fix: carry a "compacting" flag to the slice (or emit a status) and suppress the banner while it is set, or make the banner's Retry a no-op with a clearer message.
 - **H-48 — a long unbroken user message scrolls the transcript sideways.** Found 2026-12-18 by the X-69c implementer, confirmed by R1; **OPEN, pre-existing, cosmetic.** `"x".repeat(400)` (or a long JSON `wait:` message) gives `.thread` a horizontal scrollbar (scroll width 3204 vs 900). Fix: `overflow-wrap: anywhere` on the message bubble text.
 - **H-47 — a small followed log is refused while its writer is mid-character.** Found 2026-12-18 by the X-69b R5 review. **OPEN, low.** On a file of 8 KB or less whose last bytes are a cut UTF-8 character, `classifyFile` (whole file = sample, so no trim) refuses a plain read — including a windowed read at the offset a wait just offered ("a.log is not UTF-8 text, 9 B") — until the character is complete. Waits are unaffected. Fix: for a followed file, classify with the cut tail trimmed (the plain read's held-back note then covers it), or skip the classification and use the wait's text check.

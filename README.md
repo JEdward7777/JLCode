@@ -511,6 +511,23 @@ workspace just starts. A port you *asked* for is bound as asked: if `--port
 4000` (or `$JLCODE_PORT`) is taken, `serve` says so and exits rather than
 quietly answering somewhere else.
 
+### Fleet (in progress)
+
+One page to watch and answer every running JLCode — your phone included — through
+a small Cloudflare proxy you (or a friend) host. The machine side is built:
+
+```bash
+jlcode fleet pair https://<your-proxy>   # once per machine: type the printed code on the proxy's /pair page
+jlcode serve --fleet                     # every launch that should show up (--name <text> to rename it)
+jlcode fleet                             # show the pairing and this workspace's instance
+jlcode fleet unpair                      # leave the fleet
+```
+
+`serve --fleet` dials out to the proxy and still serves locally as usual; an
+unreachable proxy is retried, never fatal. **The proxy itself (X-05c/X-05d) isn't
+built yet, so there is nothing to pair with until it lands** — see
+[`harness/ROADMAP.md`](harness/ROADMAP.md).
+
 ### Talking to it without a browser
 
 The same server is a plain JSON API — handy for scripts and for driving tests:
@@ -536,6 +553,7 @@ config …        Manage model configurations (list/which/use/model/clone/add/se
 mcp …           MCP servers (list/import/path) — reads KiloCode's mcp_settings format
 chat            Terminal conversation with the selected config (no tools)
 serve           Start the HTTP server + browser client
+fleet …         Fleet proxy pairing (pair <url> / unpair / no argument = status)
 version         Print the version
 help            Show this help (ends with the path to your config.json)
 ```

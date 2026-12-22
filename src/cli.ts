@@ -13,6 +13,7 @@ import { resolveForCwd } from "./config/operations.js";
 import { runChat } from "./session/chat-command.js";
 import { runServe } from "./server/serve-command.js";
 import { runMcp } from "./mcp/commands.js";
+import { runFleet } from "./fleet/commands.js";
 
 /** Built at call time so the printed paths honour the current env overrides. */
 function help(): string {
@@ -28,6 +29,8 @@ Commands:
   mcp …           MCP servers (list/import/path) — KiloCode mcp_settings format
   chat            Start a terminal conversation with the selected config
   serve           Start the dev HTTP endpoint (curl /chat, retains threads)
+                  --fleet [--name <text>]  also join the paired fleet proxy
+  fleet …         Fleet proxy pairing (pair <url> / unpair / no argument = status)
   version         Print the version
   help            Show this help
 
@@ -88,6 +91,8 @@ async function main(argv: string[]): Promise<number> {
       return runChat(argv.slice(1));
     case "serve":
       return runServe(argv.slice(1));
+    case "fleet":
+      return runFleet(argv.slice(1));
     default: {
       process.stderr.write(`Unknown command: ${command}\n\n${help()}`);
       return 2;

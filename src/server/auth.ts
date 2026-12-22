@@ -12,6 +12,25 @@
 import { randomBytes, scryptSync, timingSafeEqual, createHmac } from "node:crypto";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 
+/**
+ * Marks a request the fleet connector answers in-process (X-05b, settled design
+ * §8): `app.fetch(request, {[RELAYED]: true})`. Such a request skips the
+ * password guard — the proxy has already authenticated the person (by a
+ * per-instance pass) and the machine (by its token), and a second login inside
+ * the fleet's iframe would have a cookie path that means nothing there.
+ *
+ * A `Symbol`, so nothing that arrives over HTTP can carry it: the Node adapter
+ * calls `app.fetch(request)` with no env at all, and no header, query or JSON
+ * key can produce a symbol-keyed property. Only in-process code holding this
+ * export can.
+ */
+export const RELAYED: unique symbol = Symbol("jlcode.fleet.relayed");
+
+/** Whether a Hono context's env carries {@link RELAYED}. */
+export function isRelayed(env: unknown): boolean {
+  return typeof env === "object" && env !== null && (env as { [RELAYED]?: unknown })[RELAYED] === true;
+}
+
 /** Persisted auth material (lives in the config store's `auth` block). */
 export interface AuthSecrets {
   /** scrypt hash of the password, hex. */
@@ -191,6 +210,9 @@ export function createAuthGuard(opts: AuthGuardOptions): AuthGuard {
   const wantsHtml = (c: Context): boolean => (c.req.header("accept") ?? "").includes("text/html");
 
   const guard: MiddlewareHandler = async (c, next) => {
+    // Relayed through the fleet proxy (X-05b): already authenticated upstream.
+    if (isRelayed(c.env)) return next();
+
     const url = new URL(c.req.url);
 
     // The login POST must reach its handler unauthenticated.
