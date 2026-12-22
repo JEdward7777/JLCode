@@ -242,7 +242,16 @@ app.get("/auth/github/callback", async (c) => {
     if (!res.ok) throw new Error(`GitHub /user answered ${res.status}`);
     user = (await res.json()) as typeof user;
   } catch (err) {
-    console.error("GitHub sign-in failed:", err instanceof Error ? err.message : String(err));
+    // The status and OAuth error code say which half failed (e.g. a 404 / incorrect_client_credentials
+    // is a wrong client id or secret); never the code, token or secret themselves.
+    const e = err as { message?: unknown; status?: unknown; code?: unknown; description?: unknown };
+    console.error(
+      "GitHub sign-in failed:",
+      err instanceof Error ? err.message : String(err),
+      typeof e.status === "number" ? `status=${e.status}` : "",
+      typeof e.code === "string" ? `code=${e.code}` : "",
+      typeof e.description === "string" ? `description=${e.description.slice(0, 200)}` : "",
+    );
     const res = fixedResponse(request, 502, "github_failed", "Sign-in failed", "GitHub did not confirm the sign-in — try again.");
     res.headers.append("set-cookie", clear);
     return res;
