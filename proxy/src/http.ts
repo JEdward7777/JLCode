@@ -105,8 +105,14 @@ function escapeHtml(text: string): string {
 
 /** A fixed page: a title and a line of text, escaped — machine-supplied text
  *  never reaches one, and nothing on it is markup but ours. */
-export function htmlPage(title: string, text: string, link?: { href: string; label: string }): string {
-  const action = link ? `<p><a href="${escapeHtml(link.href)}">${escapeHtml(link.label)}</a></p>` : "";
+/** `countdownS`: with a `link`, the page counts down that many seconds and then
+ *  follows the link by itself (public/busy.js; capped auto-retries). */
+export function htmlPage(title: string, text: string, link?: { href: string; label: string }, countdownS?: number): string {
+  const countdown =
+    link && countdownS !== undefined
+      ? `<p id="countdown" data-wait="${Math.max(0, Math.round(countdownS))}" data-href="${escapeHtml(link.href)}"></p><script src="/busy.js"></script>`
+      : "";
+  const action = (link ? `<p><a href="${escapeHtml(link.href)}">${escapeHtml(link.label)}</a></p>` : "") + countdown;
   return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
@@ -123,10 +129,10 @@ export function jsonResponse(status: number, body: unknown, init: { headers?: He
 }
 
 /** A fixed proxy-route answer: a page for a navigation, JSON otherwise. */
-export function fixedResponse(request: Request, status: number, error: string, title: string, text: string, link?: { href: string; label: string }): Response {
+export function fixedResponse(request: Request, status: number, error: string, title: string, text: string, link?: { href: string; label: string }, countdownS?: number): Response {
   if (!wantsHtml(request)) return jsonResponse(status, { error, message: text });
   const headers = addProxyHeaders(new Headers({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }));
-  return new Response(htmlPage(title, text, link), { status, headers });
+  return new Response(htmlPage(title, text, link, countdownS), { status, headers });
 }
 
 /** A fixed answer under `/i/`: the same shapes, with relay headers instead. */

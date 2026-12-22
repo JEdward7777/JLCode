@@ -10,6 +10,7 @@ import pairHtml from "../public/pair.html?raw";
 import pairJs from "../public/pair.js?raw";
 import appJs from "../public/app.js?raw";
 import coreJs from "../public/core.js?raw";
+import busyJs from "../public/busy.js?raw";
 import indexHtml from "../public/index.html?raw";
 import { SANDBOX } from "../src/http";
 import wrangler from "../wrangler.jsonc?raw";
@@ -63,9 +64,17 @@ describe("static assets", () => {
 
   it("machine-supplied text is rendered as text only", () => {
     const code = (src: string) => src.replace(/\/\/.*$/gm, "");
-    for (const src of [pairJs, appJs, coreJs].map(code)) {
+    for (const src of [pairJs, appJs, coreJs, busyJs].map(code)) {
       expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe|DOMParser|srcdoc/);
     }
     for (const src of [pairJs, appJs].map(code)) expect(src).toContain("textContent");
+  });
+
+  it("the busy page's script follows only a sign-in link, at most a few times per tab", () => {
+    // A classic script (the page loads it without type=module): no export/import.
+    expect(busyJs).not.toMatch(/^\s*(export|import)\s/m);
+    expect(busyJs).toContain('href.startsWith("/auth/github")');
+    expect(busyJs).toMatch(/const MAX_AUTO = [1-5];/);
+    expect(busyJs).toContain("textContent");
   });
 });

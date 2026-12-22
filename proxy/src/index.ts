@@ -200,6 +200,9 @@ async function signIn(c: Ctx, githubId: string, login: string, avatar: string | 
  *  answered that with 429 on the live deploy (2026-12-22). */
 export const GITHUB_USER_AGENT = "jlcode-fleet-proxy (+https://github.com/JEdward7777/JLCode)";
 
+/** Seconds added to GitHub's Retry-After before the busy page retries by itself. */
+const BUSY_RETRY_MARGIN_S = 20;
+
 /** The 429 page's sentence, with GitHub's own Retry-After when it sent one. */
 export function githubBusyText(retryAfterS?: number): string {
   const wait =
@@ -208,7 +211,7 @@ export function githubBusyText(retryAfterS?: number): string {
       : retryAfterS < 90
         ? `about ${Math.max(1, Math.round(retryAfterS))} seconds`
         : `about ${Math.round(retryAfterS / 60)} minutes`;
-  return `GitHub asked this proxy to slow down sign-ins and to wait ${wait}. Please wait that long before trying again — an attempt in the meantime can extend the wait.`;
+  return `GitHub asked this proxy to slow down sign-ins and to wait ${wait}. This page tries again by itself when the wait is over — an attempt in the meantime can extend it.`;
 }
 
 /** Attempts at the token exchange, and the longest wait honoured between them. */
@@ -312,7 +315,16 @@ app.get("/auth/github/callback", async (c) => {
     );
     const busy = (err as { status?: unknown }).status === 429;
     const res = busy
-      ? fixedResponse(request, 503, "github_busy", "GitHub is limiting sign-ins", githubBusyText((err as { retryAfterS?: number }).retryAfterS), retry)
+      ? fixedResponse(
+          request,
+          503,
+          "github_busy",
+          "GitHub is limiting sign-ins",
+          githubBusyText((err as { retryAfterS?: number }).retryAfterS),
+          retry,
+          // GitHub's wait plus a margin; without a Retry-After, five minutes.
+          ((err as { retryAfterS?: number }).retryAfterS ?? 300) + BUSY_RETRY_MARGIN_S,
+        )
       : fixedResponse(request, 502, "github_failed", "Sign-in failed", "GitHub did not confirm the sign-in — try again.", retry);
     res.headers.append("set-cookie", clear);
     return res;

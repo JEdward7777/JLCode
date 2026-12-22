@@ -369,10 +369,14 @@ describe("GitHub OAuth (§3), mocked", () => {
     }
   });
 
-  it("answers 502 when GitHub fails", async () => {
+  it("answers 502 when GitHub fails, with a sign-in link but no automatic retry", async () => {
     network.use(http.post("https://github.com/login/oauth/access_token", () => HttpResponse.json({ error: "bad_verification_code" })));
     const { oauth, state } = await start();
-    expect((await get(`/auth/github/callback?code=c&state=${state}`, oauth)).status).toBe(502);
+    const res = await get(`/auth/github/callback?code=c&state=${state}`, oauth, { accept: "text/html" });
+    expect(res.status).toBe(502);
+    const html = await res.text();
+    expect(html).toContain("Try signing in again");
+    expect(html).not.toContain("busy.js");
   });
 
   it("retries a 5xx from GitHub's token endpoint with its own User-Agent, then signs in", async () => {
@@ -410,6 +414,8 @@ describe("GitHub OAuth (§3), mocked", () => {
     const html = await res.text();
     expect(html).toContain("GitHub is limiting sign-ins");
     expect(html).toContain("about 60 seconds");
+    // GitHub's 60 s plus the 20 s margin, then a fresh sign-in by itself.
+    expect(html).toContain(`<p id="countdown" data-wait="80" data-href="/auth/github?next=%2F%3Fi%3Dabc"></p><script src="/busy.js"></script>`);
     expect(html).toContain(`href="/auth/github?next=%2F%3Fi%3Dabc"`);
   });
 
