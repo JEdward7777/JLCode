@@ -128,7 +128,10 @@ XDG_CONFIG_HOME=$(mktemp -d) npx wrangler dev   # http://localhost:8787, local m
 ```
 
 Even in local mode `wrangler dev` fetches real geolocation data for `request.cf` from Cloudflare,
-so the pairing page's "request from" shows where your machine really is.
+so the pairing page's "request from" shows where your machine really is. With
+`CLOUDFLARE_CF_FETCH_ENABLED=false` it skips that fetch and uses Miniflare's fixed stand-in
+("Austin, US") instead — what the X-05d peek and `proxy/scripts/interop.mjs` do, so no
+screenshot or log carries your real location.
 
 Sign in at `http://localhost:8787/auth/dev?id=1001&login=you`, then
 `jlcode fleet pair http://localhost:8787` (plain `http://` is accepted for localhost only) and

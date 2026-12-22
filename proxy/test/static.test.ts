@@ -9,6 +9,9 @@ import headers from "../public/_headers?raw";
 import pairHtml from "../public/pair.html?raw";
 import pairJs from "../public/pair.js?raw";
 import appJs from "../public/app.js?raw";
+import coreJs from "../public/core.js?raw";
+import indexHtml from "../public/index.html?raw";
+import { SANDBOX } from "../src/http";
 import wrangler from "../wrangler.jsonc?raw";
 
 describe("static assets", () => {
@@ -17,13 +20,28 @@ describe("static assets", () => {
     const at = lines.indexOf("/*");
     expect(at).toBeGreaterThanOrEqual(0);
     const block = lines.slice(at + 1).filter((l) => l && !l.startsWith("#"));
-    expect(block).toEqual(
-      expect.arrayContaining([
-        "Content-Security-Policy: frame-ancestors 'none'",
-        "X-Frame-Options: DENY",
-        "Referrer-Policy: same-origin",
-      ]),
+    expect(block).toEqual(expect.arrayContaining(["X-Frame-Options: DENY", "Referrer-Policy: same-origin"]));
+    const csp = block.find((l) => l.startsWith("Content-Security-Policy: "))!;
+    const directives = csp.slice("Content-Security-Policy: ".length).split(";").map((d) => d.trim());
+    expect(directives).toEqual(
+      expect.arrayContaining(["frame-ancestors 'none'", "script-src 'self'", "style-src 'self'", "frame-src 'self'", "object-src 'none'", "base-uri 'none'"]),
     );
+    expect(csp).not.toMatch(/unsafe-inline|unsafe-eval/);
+  });
+
+  it("the static pages need nothing the CSP forbids: no inline script or style", () => {
+    for (const html of [indexHtml, pairHtml]) {
+      expect(html).not.toMatch(/<style|\sstyle=|\son[a-z]+=/i);
+      for (const tag of html.match(/<script[^>]*>/g) ?? []) expect(tag).toMatch(/\ssrc="\/[a-z]+\.js"/);
+    }
+    expect(indexHtml).toContain('<script type="module" src="/app.js"></script>');
+  });
+
+  it("the fleet page frames instances with exactly the relay's sandbox (§9)", () => {
+    const attr = /const SANDBOX = "([^"]+)";/.exec(appJs)?.[1];
+    expect(`sandbox ${attr}`).toBe(SANDBOX);
+    expect(attr).not.toMatch(/allow-same-origin|allow-top-navigation/);
+    expect(appJs).toContain('allow: "clipboard-write; autoplay"');
   });
 
   it("wrangler.jsonc pins no SPA fallback and the SQLite DO migration, and holds no secret", () => {
@@ -45,9 +63,9 @@ describe("static assets", () => {
 
   it("machine-supplied text is rendered as text only", () => {
     const code = (src: string) => src.replace(/\/\/.*$/gm, "");
-    for (const src of [pairJs, appJs].map(code)) {
-      expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write/);
-      expect(src).toContain("textContent");
+    for (const src of [pairJs, appJs, coreJs].map(code)) {
+      expect(src).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|setHTMLUnsafe|parseHTMLUnsafe|DOMParser|srcdoc/);
     }
+    for (const src of [pairJs, appJs].map(code)) expect(src).toContain("textContent");
   });
 });

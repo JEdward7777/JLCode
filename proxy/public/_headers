@@ -1,9 +1,12 @@
 # Headers for the static pages (settled design §3, §9). Static assets are served
 # without invoking the Worker, so they get their headers only from here. Proxy
 # pages are never framed: without this the pairing page's Approve button would
-# be clickjackable.
+# be clickjackable. The rest of the CSP (X-05d, D-127) is defence in depth for
+# pages that show machine-supplied text: scripts and styles from these files
+# only, frames only from this origin (the relay, itself sandboxed), and the
+# roster socket (`wss:` too, for engines whose 'self' does not cover it).
 /*
-  Content-Security-Policy: frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' https://avatars.githubusercontent.com; connect-src 'self' wss:; frame-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
   X-Frame-Options: DENY
   Referrer-Policy: same-origin
   X-Content-Type-Options: nosniff

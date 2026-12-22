@@ -1,0 +1,98 @@
+/* The fleet page (X-05d). A file, not a <style> block: the static pages' CSP
+   (public/_headers) allows styles from 'self' only. */
+:root {
+  /* JLCode's own palette (web/src/styles.css): dark only, so the strip and the
+     framed page read as one surface. */
+  --bg: #0f1115; --fg: #e6e8ec; --muted: #8b93a3; --line: #2a2f3a; --tab: #171a21; --tab-on: #0f1115;
+  --accent: #6ea8fe; --badge: #e8590c; --busy: #51cf66; --bar: #4a3b00; --bar-fg: #ffe8a3; --danger: #e0796b;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0; display: flex; flex-direction: column; height: 100dvh;
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg); background: var(--bg);
+}
+[hidden] { display: none !important; }
+button, select, input { font: inherit; color: inherit; }
+button { cursor: pointer; background: var(--tab); border: 1px solid var(--line); border-radius: 6px; padding: .25rem .7rem; }
+button:hover { border-color: var(--muted); }
+button.danger { color: var(--danger); }
+.muted { color: var(--muted); }
+
+/* ── the strip ─────────────────────────────────────────────────────────── */
+#top {
+  display: flex; align-items: center; gap: .5rem; padding: 0 .5rem; min-height: 40px;
+  border-bottom: 1px solid var(--line); background: var(--tab); flex: none;
+}
+#brand { font-weight: 600; color: inherit; text-decoration: none; white-space: nowrap; padding-right: .25rem; }
+#tabs { display: flex; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; align-self: stretch; align-items: flex-end; scrollbar-width: thin; }
+.tab {
+  display: flex; align-items: center; gap: .4rem; max-width: 16rem; flex: none;
+  border: 1px solid transparent; border-bottom: none; border-radius: 6px 6px 0 0;
+  background: transparent; padding: .3rem .7rem; margin-top: 4px;
+}
+.tab[aria-current="page"] { background: var(--tab-on); border-color: var(--line); margin-bottom: -1px; padding-bottom: calc(.3rem + 1px); }
+.tab .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab.offline { opacity: .5; }
+.tab .seen { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.badge {
+  min-width: 1.3rem; height: 1.3rem; padding: 0 .35rem; border-radius: 1rem; flex: none;
+  background: var(--badge); color: #fff; font-size: 12px; font-weight: 600; line-height: 1.3rem; text-align: center;
+}
+.busy { width: .5rem; height: .5rem; border-radius: 50%; background: var(--busy); flex: none; animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .3; } }
+.conn { width: .55rem; height: .55rem; border-radius: 50%; background: var(--badge); flex: none; }
+#picker { flex: 1; min-width: 0; padding: .3rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+#back.icon { font-size: 1.3rem; line-height: 1; padding: .1rem .6rem; }
+#manage-toggle[aria-expanded="true"] { background: var(--bg); }
+.avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: middle; }
+
+/* ── the expiry bar (§4) ───────────────────────────────────────────────── */
+#bar { flex: none; display: flex; align-items: center; justify-content: center; gap: .5rem; padding: .2rem .5rem; background: var(--bar); color: var(--bar-fg); font-size: 13px; }
+#bar button { padding: 0 .6rem; }
+
+/* ── the frame area ────────────────────────────────────────────────────── */
+#stage { position: relative; flex: 1; min-height: 0; }
+#frame-host, #frame-host iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+#frame-host:empty { display: none; }
+#placeholder { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: .6rem; padding: 2rem; text-align: center; }
+#placeholder:empty { display: none; }
+#placeholder h2 { margin: 0; font-size: 1.15rem; font-weight: 600; overflow-wrap: anywhere; }
+#placeholder p { margin: 0; max-width: 34rem; overflow-wrap: anywhere; }
+#placeholder .signin { display: inline-block; padding: .5rem 1.1rem; border-radius: 6px; background: var(--fg); color: var(--bg); text-decoration: none; font-weight: 600; }
+
+/* ── the fleet panel: a drawer on a desktop, the home screen on a phone ── */
+#manage {
+  position: absolute; top: 0; right: 0; bottom: 0; width: min(30rem, 100%); overflow-y: auto; z-index: 2;
+  background: var(--bg); border-left: 1px solid var(--line); box-shadow: -6px 0 18px rgb(0 0 0 / .12); padding: .5rem 1rem 2rem;
+}
+#manage h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 1.2rem 0 .4rem; }
+#manage ul { list-style: none; margin: 0; padding: 0; }
+#manage li { display: flex; align-items: center; gap: .6rem; padding: .55rem 0; border-bottom: 1px solid var(--line); }
+#manage li.offline .main { opacity: .55; }
+#manage .main { flex: 1; min-width: 0; display: flex; flex-direction: column; text-align: left; background: none; border: 0; padding: 0; border-radius: 0; }
+#manage button.main:hover .title { text-decoration: underline; }
+#manage .title { display: flex; align-items: center; gap: .4rem; font-weight: 600; }
+#manage .title span:first-child, #manage .sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#manage .sub { font-size: 12px; color: var(--muted); }
+#manage .act { display: flex; gap: .3rem; flex: none; }
+#manage .act button { font-size: 12px; padding: .15rem .5rem; }
+#manage .account { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+#manage .account .who { flex: 1; min-width: 10rem; overflow-wrap: anywhere; }
+#manage .account button { font-size: 12px; }
+
+#notice { position: fixed; left: 50%; bottom: 1rem; transform: translateX(-50%); margin: 0; z-index: 5; max-width: calc(100% - 2rem);
+  padding: .5rem 1rem; border-radius: 6px; background: var(--fg); color: var(--bg); overflow-wrap: anywhere; }
+
+dialog { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); width: min(26rem, calc(100% - 2rem)); }
+dialog h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+dialog input { width: 100%; padding: .35rem .5rem; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+dialog .actions { display: flex; gap: .4rem; flex-wrap: wrap; }
+dialog #rename-default { overflow-wrap: anywhere; }
+
+/* ── a phone: back + dropdown, the list as the home screen (D-122 (i)) ── */
+@media (max-width: 700px) {
+  #manage { position: absolute; inset: 0; width: auto; border: 0; box-shadow: none; }
+  #manage .act button { padding: .3rem .6rem; }
+}

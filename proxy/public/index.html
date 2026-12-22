@@ -2,21 +2,44 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="same-origin">
 <title>JLCode fleet</title>
-<style>
-  body { font: 16px/1.5 system-ui, sans-serif; max-width: 40rem; margin: 3rem auto; padding: 0 1rem; color: #222; }
-  h1 { font-size: 1.3rem; }
-  li { margin: .25rem 0; }
-  .muted { color: #777; }
-</style>
+<link rel="stylesheet" href="/fleet.css">
 </head>
 <body>
-<!-- A placeholder until the fleet page (X-05d): who is signed in and the roster, as text. -->
-<h1>JLCode fleet</h1>
-<p id="status" class="muted">Loading…</p>
-<ul id="instances"></ul>
-<p><a href="/pair">Pair a machine</a></p>
-<script src="/app.js"></script>
+<!-- The fleet page (X-05d; DECISIONS "X-05 — fleet proxy: settled design" §3, §4, §6, §9, §10).
+     Everything inside these containers is built by app.js with textContent — never
+     innerHTML — because names, labels and places come from machines (§9). -->
+<header id="top">
+  <button id="back" type="button" class="icon" hidden aria-label="Back to the fleet">‹</button>
+  <a id="brand" href="/">JLCode fleet</a>
+  <nav id="tabs" aria-label="Instances"></nav>
+  <select id="picker" hidden aria-label="Instance"></select>
+  <span id="conn" class="conn" hidden title="Reconnecting to the fleet proxy…"></span>
+  <button id="manage-toggle" type="button" hidden aria-expanded="false" aria-controls="manage">Fleet</button>
+</header>
+<div id="bar" role="status" hidden><span id="bar-text"></span> <button id="bar-reload" type="button">Reload</button></div>
+<main id="stage">
+  <div id="frame-host"></div>
+  <div id="placeholder" role="status"></div>
+  <aside id="manage" hidden aria-label="Your fleet"></aside>
+</main>
+<p id="notice" role="alert" hidden></p>
+
+<dialog id="rename">
+  <form id="rename-form">
+    <h2>Rename instance</h2>
+    <p class="muted">Default name: <span id="rename-default"></span></p>
+    <p><input id="rename-input" maxlength="80" autocomplete="off" spellcheck="false" aria-label="New name"></p>
+    <p class="actions">
+      <button type="submit">Save</button>
+      <button id="rename-reset" type="button">Use the default</button>
+      <button id="rename-cancel" type="button">Cancel</button>
+    </p>
+  </form>
+</dialog>
+
+<script type="module" src="/app.js"></script>
 </body>
 </html>

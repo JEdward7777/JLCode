@@ -12,8 +12,9 @@
  *   node proxy/scripts/interop.mjs     # SHOW_LOGS=1 to print every process's output
  *
  * Everything — wrangler's state, logs and config (XDG_CONFIG_HOME) — lands in
- * a temp dir that is removed afterwards. Note: `wrangler dev` still fetches
- * real geolocation data for `request.cf` from Cloudflare.
+ * a temp dir that is removed afterwards. `CLOUDFLARE_CF_FETCH_ENABLED=false`
+ * keeps `wrangler dev` from fetching real geolocation for `request.cf`
+ * (Miniflare's fixed stand-in is used instead).
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";
@@ -56,13 +57,14 @@ async function main() {
   const wr = start("npx", ["wrangler", "dev", "--port", String(PORT), "--ip", "127.0.0.1", "--persist-to", path.join(tmp, "wrangler-state"),
     "--var", "SESSION_SECRET:interop-secret", "--var", "ALLOWED_GITHUB_IDS:1001", "--var", "DEV_SIGNIN:1",
     "--var", "GITHUB_CLIENT_ID:unused", "--var", "GITHUB_CLIENT_SECRET:unused"],
-    { cwd: path.join(REPO, "proxy"), env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1", WRANGLER_LOG_PATH: path.join(tmp, "wrangler-logs"), XDG_CONFIG_HOME: path.join(tmp, "xdg") } }, "wrangler");
+    { cwd: path.join(REPO, "proxy"), env: { ...process.env, WRANGLER_SEND_METRICS: "false", CI: "1", CLOUDFLARE_CF_FETCH_ENABLED: "false", WRANGLER_LOG_PATH: path.join(tmp, "wrangler-logs"), XDG_CONFIG_HOME: path.join(tmp, "xdg") } }, "wrangler");
   await waitFor(wr, /Ready on/i, 90000);
 
   // Static assets: served without the Worker, with _headers; no SPA fallback.
   const root = await fetch(`${URL0}/`);
-  check(root.status === 200 && (await root.text()).includes("JLCode fleet"), "GET / serves the placeholder index.html");
-  check(root.headers.get("content-security-policy") === "frame-ancestors 'none'" && root.headers.get("x-frame-options") === "DENY", `static _headers applied (${root.headers.get("content-security-policy")}, ${root.headers.get("x-frame-options")})`);
+  check(root.status === 200 && (await root.text()).includes("JLCode fleet"), "GET / serves the fleet page's index.html");
+  const rootCsp = root.headers.get("content-security-policy") ?? "";
+  check(rootCsp.includes("frame-ancestors 'none'") && rootCsp.includes("script-src 'self'") && root.headers.get("x-frame-options") === "DENY", `static _headers applied (${rootCsp}, ${root.headers.get("x-frame-options")})`);
   const pairPage = await fetch(`${URL0}/pair`);
   check(pairPage.status === 200 && (await pairPage.text()).includes("Pair a machine"), "GET /pair serves pair.html");
   const miss = await fetch(`${URL0}/no/such/page`, { headers: { accept: "application/json" } });

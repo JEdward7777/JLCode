@@ -2234,3 +2234,124 @@ with `hello`, `read: shot.png` (an attachment) and `show: shot.png` (a `file_url
   page open across a server restart). `test/prefix-mount.test.ts` covers it through the same proxy with a
   spec-following `EventSource`. Sign-in under a prefix was not peeked either (peek binds to localhost, which has no
   auth); the same test walks it.
+
+## X-05d — the fleet page · 2026-12-22 · ✅ looked good (Chromium 159 and Firefox 162; two fixes caught by looking, one by R1)
+
+**Setup:**
+- **Proxy:** `wrangler dev` on 8801 in local mode, with `DEV_SIGNIN=1` and `ALLOWED_GITHUB_IDS=1001`.
+  - Wrangler's config, logs and state went to a temp dir, with `WRANGLER_SEND_METRICS=false`.
+  - `CLOUDFLARE_CF_FETCH_ENABLED=false` makes places read Miniflare's stand-in "Austin, US" instead of a real
+    location.
+- **Machine A, `devbox`:** paired over HTTP as the CLI does, with its token written into the config's `fleet` block,
+  so no real hostname shows. Two real `serve --fleet` instances ran on it under the fake LLM: `devbox · project`
+  and `devbox · notes`.
+- **Machine B:** labelled `<b>lab</b>-box` + a bidi override. A throwaway "hostile" connector used its token.
+  - It named its instance `<script>alert("name")</script><img src=x onerror=alert(1)>` and reported two awaiting items.
+  - It answered every relayed request with `Clear-Site-Data`, `NEL`, `Report-To`, `Set-Cookie` and
+    `X-Frame-Options`, plus a page probing the parent, cookies and storage.
+- **Driver:** Playwright 1.65.
+  - `peek.mjs` drives a local `serve` and opens a tab per command, so it cannot hold one page across a `serve` or
+    proxy restart.
+  - Chromium at 1280×800 and an emulated phone (390×844, touch). Then the same walk in **Firefox 162**, the system
+    snap, over WebDriver BiDi.
+  - **Safari: no WebKit build on this machine, not checked.**
+- **Results:** 53 checks in Chromium and 41 in Firefox, all passing on the final code. The scripts lived in the
+  session scratchpad.
+
+Kept screenshots:
+- `x05d-desktop.png`: the page after `/auth/dev`.
+  - Tabs for both instances, with the first online one framed at a freshly minted pass (`/i/<id>/p1…/`).
+  - `sandbox` is exactly the relay's set. Inside the frame, `self.origin` is `"null"` and JLCode's bus dot is green.
+- `x05d-badge.png`: the badge.
+  - `run: echo …` paused for approval and the tab grew a **1** badge within the 2 s status debounce.
+  - Clicking Approve inside the frame cleared it.
+- `x05d-hostile-frame.png`: the hostile page, framed.
+  - It reports `parent blocked: SecurityError`, `cookie blocked`, `localStorage blocked` and `origin: null`.
+  - Its `fetch("/fleet/state")` fails CORS.
+  - The document's response headers, as the browser received them, carried **none** of the five machine headers.
+    Only the relay's CSP/CORS/referrer/nosniff were there.
+  - `__Host-jlf_session` survived, and `/fleet/state` still answered 200.
+- `x05d-offline.png`: an offline instance with nothing mounted.
+  - With `notes`' `serve` stopped, its tab greyed with "just now".
+  - Selecting it showed "Offline · last seen …" with **no frame and no pass**.
+  - Restarting `serve` made the frame appear by itself.
+- `x05d-paused.png`: the in-flight guard.
+  - The proxy restarted with `GUARD_HOURS_PER_DAY=0.0004`, and the roster socket came back by itself.
+  - A `loop:` turn spent the budget. The frame unmounted to "Fleet relay paused until 19:00" (UTC midnight in local
+    time).
+  - With the proxy restarted uncapped, the fresh snapshot remounted the frame by itself.
+  - The `resetsAt` + jitter re-read (at midnight) is unit-tested.
+- `x05d-phone-list.png`, `x05d-phone-instance.png`: the phone.
+  - The list is the home screen, with no frame and the waiting total in its heading.
+  - Tapping an instance gives back + a dropdown over the frame. The dropdown switches (still one frame), and back
+    unmounts.
+  - Inside the frame, JLCode's own page keeps its desktop layout (see below).
+- `x05d-machines.png`: the machine list.
+  - Machines read "paired 2026-12-22 from Austin, US" plus online or last seen.
+  - `<b>lab</b>-box` is shown as text, with its bidi override already stripped by the DO.
+  - Revoke asked first, naming the paired line, and the hostile tab went.
+  - Forget is offered only on offline rows. It removed `notes` once that `serve` was stopped.
+- `x05d-ff-chat.png`: Firefox, a chat streamed back inside the sandbox.
+
+Also checked, without a kept screenshot:
+- **Signed out:** "Sign in with GitHub" (→ `/auth/github?next=%2F`), nothing else.
+- **Inside the frame:** a chat sent from the frame (a preflighted POST) streamed back.
+- **History and `?i=&c=`:**
+  - Opening a thread from HISTORY put `?c=cv_…` on the frame's URL.
+  - `/?i=<id>&c=<that>` in a fresh tab opened the frame at `…/?c=cv_…`. The `c` is used once; switching tabs
+    rewrites the address bar to `/?i=<id>`.
+- **Attachments:** `read: shot.png` (a thumbnail) and `show: shot.png` (a `file_url` image) rendered. The thumbnail
+  opened a popup on its relay URL, which carries `CSP: sandbox …; frame-ancestors http://localhost:8801`.
+- **Model manager:** after an edit, closing it raised JLCode's own `confirm(…)` (`allow-modals`), and accepting
+  closed it.
+- **Rename:** renaming to `<script>alert(1)</script> notes` shows literal text, with no element made. The hostile
+  name is text too, with a badge of **2**.
+- **Recovery without remount:** with a mounted frame and `serve` stopped, the tab greyed and JLCode's own dot went
+  grey **inside the kept frame**. On restart the dot went green by itself. The iframe element (tagged from the
+  parent) and its pass URL were the same, so nothing remounted.
+- **Expiry bar:** the mint answer's `exp` was rewritten in the browser to now + 8 s.
+  - The pass lifetime is a constant and no dev var was added, so what is shown is the bar's timing. The real close at
+    `exp` is X-05c's test.
+  - The bar read "This view's pass expires soon — Reload", then "…expired — Reload", and the frame was left alone.
+    Reload minted a new pass and the bar went.
+  - `wrangler dev`'s `/pass` answer carries **no `Date` header**, so the clock-skew correction (`localExpiry`) is
+    unit-tested only.
+- **Sign out everywhere:** that page dropped its frame for "Sign in with GitHub". A second context on the same
+  account fell back to the same by itself (roster `1008` → `/fleet/state` 401 → stop). A plain "Sign out" cleared
+  the cookie.
+- **Allowlist:** changed to another id, the page read "This proxy is private — your GitHub id is 1001…" (403), with
+  no retries. With `ALLOWED_GITHUB_IDS` emptied it read "Proxy not configured" (503).
+- **The 5-minute hidden unmount:** R1 peeked it with a scaled timer, including a page loaded already hidden. It is
+  also unit-tested (`hiddenWatch`).
+- **Status storm (R1's repro):** a machine sent a status every 20 ms.
+  - Before the fix, 3 of 30 real presses on other tabs were lost: each delta rebuilt every tab button. Keyboard
+    focus was dropped too.
+  - Now the strip, dropdown and panel rows are patched in place, keyed by id. Result: 30/30 tab presses, 0 elements
+    replaced (91 attribute/text patches), focus kept through 3 s, 10/10 Rename presses in the drawer, and 10/10 row
+    presses on the phone's list.
+  - After that fix, the walk's own selectors honour the kept-but-`hidden` badges and Forget buttons
+    (`:not([hidden])`). The 53/53 (Chromium) and 41/41 (Firefox) above are from that corrected walk.
+- **R2's add/remove storm** (instances added and removed while pressing): 45/45 presses landed, focus was kept, the
+  order matched, a click on a gone id was harmless, and a focused "Try again" survived.
+  - R2's two nits (a gone id's click is inert, and a removed row's focus goes to a neighbour) came after the full
+    walk. A focused check covered them: the focused `notes` tab was forgotten, and focus moved to the `project` tab,
+    not `<body>`.
+- **Firefox 162:** the same walk.
+  - Covered: sign-in, chat + badge + approve, history, `?i=&c=`, the attachment popup, the `confirm`, rename, the
+    hostile machine (headers stripped, cookie kept, parent/cookie/storage blocked), offline → online, `/events`
+    recovery with no remount, the expiry bar and the phone layout.
+  - One harness note: Playwright's BiDi `fill()` does not fire React's input event, so the walk types real keys
+    there.
+
+**Fixed by looking:**
+1. The strip was light over JLCode's dark page. It now uses JLCode's own palette, dark only like JLCode.
+2. An offline instance kept its last "busy" dot. `badgeOf` now never calls an offline instance busy. It keeps the
+   badge count, since sessions survive a restart (X-66).
+3. Found by R1: deltas swapped buttons out from under clicks. Fixed by patching in place, above.
+
+**Not peeked:** a real GitHub sign-in and avatar (there is no OAuth app locally, and `/auth/dev` sets no avatar), and
+Safari.
+
+**Seen, not this slice's:** inside a 390 px phone frame, JLCode's own page keeps its desktop layout. The rail takes
+half the width and the topbar wraps (`x05d-phone-instance.png`). D-122 (i) has JLCode's page gain nothing for the
+proxy, so this is flagged as a candidate backlog item.

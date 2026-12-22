@@ -24,7 +24,17 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-12-22 (X-05c ✅ — the relay: Worker + a Durable Object per person; ratchet, X-05d next).** **Next free ids: D-127, X-71, H-51.**
+> **Resume block — 2026-12-22 (X-05d ✅ — the fleet page; ratchet, X-05f next).** **Next free ids: D-128, X-72, H-51.**
+>
+> X-05d (D-127; R1 FIX — clicks lost to rebuilds → R2 CLEAN): the fleet page works end to end. It has tabs with
+> awaiting-input badges over each instance's own JLCode page, sandboxed at a fresh pass, one frame at a time. It also
+> has the offline and paused placeholders, the expiry bar, `?i=&c=`, a phone layout (list, then back + dropdown),
+> rename / forget / revoke and sign-out. It was peeked in Chromium 159 and Firefox 162 against `wrangler dev` + a real
+> `serve --fleet`; **Safari unverified**. Green: root **1894**, `npm run test:proxy` **140**.
+> **Next: X-05f / X-71** (JLCode looks right on a phone, proxied or not). Ratchet stop point: X-05f pushed. Outside the
+> run: deploying (Joshua's step, `proxy/DEPLOY.md`) and X-05e (notifications from the proxy).
+
+> **Resume block — 2026-12-22 (X-05c ✅ — the relay: Worker + a Durable Object per person; ratchet, X-05d next).** **Next free ids: D-127, X-72, H-51.**
 >
 > X-05c (D-126; R1–R2 FIX → R3 CLEAN): `proxy/` is a deployable Cloudflare Worker — GitHub OAuth (`arctic`), a `Person`
 > DO per account holding the roster and the hibernatable machine and fleet-page sockets, the relay under
@@ -33,7 +43,8 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > (`ALLOWED_GITHUB_IDS="*"`, guard on at 8 h; a list of ids makes it private). Root fix on the way: the connector paces
 > big single-buffer bodies by credit. Green: root **1894**, `npm run test:proxy` **109**; `proxy/scripts/interop.mjs`
 > drove the real connector and CLI through `wrangler dev`. The fleet page is still a placeholder.
-> **Next: X-05d** (the fleet page — UI + peek). Ratchet stop point: X-05d pushed.
+> **Next: X-05d** (the fleet page — UI + peek), then **X-05f / X-71** (JLCode looks right on a phone, proxied or
+> not — Joshua, 2026-12-22). Ratchet stop point: X-05f pushed.
 
 > **Resume block — 2026-12-22 (X-05b ✅ — instance identity, pairing and the connector; ratchet, X-05c next).** **Next free ids: D-126, X-71, H-51.**
 >
@@ -3235,7 +3246,7 @@ sandboxed; a pass for one instance fails on another; machine-sent `Clear-Site-Da
 `npm run test:proxy`, not by `npm test`; this slice and X-05d commit only with both green. Ships
 `proxy/DEPLOY.md` (§12).
 
-### X-05d — the fleet page (`proxy/`, peek)
+### X-05d — the fleet page (`proxy/`, peek) ✅ *(2026-12-22, D-127 — R1 FIX (clicks lost to rebuilds) → R2 CLEAN; root 1894 + proxy 140; peeked Chromium + Firefox, VISUAL-LOG)*
 Per the settled design §3, §6, §10: static assets; instance tabs with awaiting-input badges (from the agent-neutral
 status core) framing the selected instance's page in a **sandboxed** iframe at a freshly minted pass — one live iframe at a
 time, unmounted after 5 min hidden, a "pass expires soon / expired — Reload" bar near 12 h; an offline instance
@@ -3249,6 +3260,19 @@ instance `kind` (iframe only, for now — X-70). Peek against `wrangler dev` wit
 `serve --fleet` under the fake LLM, desktop and phone viewports, confirming JLCode works inside the sandbox
 (settled design §11), including offline → online recovery of `/events` with no remount by the fleet page and
 Firefox/Safari where available (Chromium pre-verified in X-05·0 R3); VISUAL-LOG entry.
+
+### X-05f — JLCode looks right on a phone, proxied or not (main app, Tier-0 + peek) — **X-71**
+Added by Joshua 2026-12-22, in the run after X-05d (the run's stop point moves to X-05f pushed): *"I would indeed
+like JLCode to look correct on a phone regardless if it is viewed through a proxy or not."* Found by the X-05d peek:
+inside a 390 px frame JLCode keeps its desktop layout — the session rail takes half the width and the topbar wraps.
+A responsive layout for JLCode's own page (`web/src/`, `styles.css`), the same at the root, under a prefix and in
+the fleet's sandboxed frame: a narrow breakpoint where the rail collapses behind a toggle (or becomes a drawer), the
+topbar fits on one line or folds its secondary controls into a menu, the composer, transcript, approval/ask forms,
+todo panel, model picker and model manager dialog are usable at ~360–430 px wide with touch-sized targets, and
+nothing scrolls sideways (H-48 is the same class — fix it here if it falls out). No change to desktop layout. The
+fleet page (X-05d) is not touched. Design calls (breakpoint, what folds where) are the implementer's, recorded as a
+D- row. Tests: Tier-0 for any state/logic added (e.g. the rail toggle); **peek at phone viewports** (e.g. 390×844
+and 360×740) and desktop, at the root and through the fleet frame, screenshots + VISUAL-LOG entry.
 
 ### X-05e — notifications from the proxy (later)
 One ntfy-style push per awaiting-input event, configured once per account, quiet while that instance's tab is in

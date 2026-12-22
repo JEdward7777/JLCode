@@ -514,7 +514,8 @@ quietly answering somewhere else.
 ### Fleet (in progress)
 
 One page to watch and answer every running JLCode — your phone included — through
-a small Cloudflare proxy you (or a friend) host. The machine side and the proxy are built:
+a small Cloudflare proxy you (or a friend) host. The machine side, the proxy and its fleet page are built
+(notifications from the proxy come later):
 
 ```bash
 jlcode fleet pair https://<your-proxy>   # once per machine: type the printed code on the proxy's /pair page
@@ -527,7 +528,11 @@ jlcode fleet unpair                      # leave the fleet
 unreachable proxy is retried, never fatal. **The proxy's relay lives in
 [`proxy/`](proxy/)** — [`proxy/DEPLOY.md`](proxy/DEPLOY.md) is the checklist for hosting
 it on Cloudflare's free plan (and for running it locally with `wrangler dev`). Its fleet
-page is still a placeholder until X-05d lands — see [`harness/ROADMAP.md`](harness/ROADMAP.md).
+page — the proxy's `/` — shows one tab per instance with a badge for anything waiting on
+you, and the selected instance's own JLCode page beneath (sandboxed, one at a time); on a
+phone the list comes first, then back + a dropdown. Rename or forget instances and revoke
+machines from its **Fleet** panel. `/?i=<instance>&c=<conversation>` opens an instance at a
+conversation.
 
 ### Talking to it without a browser
 
