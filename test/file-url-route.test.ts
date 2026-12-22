@@ -114,6 +114,7 @@ describe("file_url route", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("image/png");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox"); // X-05a
     // A pointer, not a snapshot: the file can change under a URL that stays
     // valid, so this must never be `immutable` the way an attachment is.
     expect(res.headers.get("cache-control")).not.toContain("immutable");

@@ -98,14 +98,14 @@ describe("auth guard on the server (D-40)", () => {
 
   it("rejects a bad password and accepts the right one, then the cookie unlocks the API", async () => {
     const app = guardedApp();
-    const bad = await app.request("/auth/login", {
+    const bad = await app.request("/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ password: "nope" }),
     });
     expect(bad.status).toBe(401);
 
-    const ok = await app.request("/auth/login", {
+    const ok = await app.request("/login", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ password: "open-sesame" }),
@@ -126,7 +126,7 @@ describe("auth guard on the server (D-40)", () => {
     const app = guardedApp("SETUP-TOKEN");
     const res = await app.request("/?token=SETUP-TOKEN", { redirect: "manual" });
     expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe("/");
+    expect(res.headers.get("location")).toBe("./");
     const setCookie = res.headers.get("set-cookie") ?? "";
     expect(setCookie).toContain("jlcode_session=");
 

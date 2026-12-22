@@ -20,6 +20,7 @@ import {
   peekRowFor,
   resolveLink,
   withLink,
+  replaceUrl,
   type LiveSessionRef,
 } from "../web/src/conversation-link";
 import type { LoadedConversation } from "../web/src/api";
@@ -184,6 +185,24 @@ describe("linkFor + withLink — the URL follows the pane", () => {
   it("does not rewrite an unchanged URL, and keeps unrelated parameters", () => {
     expect(withLink("http://h/?c=conv_a", { param: "c", id: "conv_a" })).toBeNull();
     expect(withLink("http://h/?x=1&session=s", { param: "c", id: "conv_a" })).toBe("http://h/?x=1&c=conv_a");
+  });
+
+  it("keeps the path a prefix mount gave the page (X-05a)", () => {
+    expect(withLink("https://p.example/i/abc/pass/?c=old", { param: "c", id: "conv_a" })).toBe(
+      "https://p.example/i/abc/pass/?c=conv_a",
+    );
+  });
+
+  it("a replaceState that throws is caught — only the address-bar link is lost (X-05a)", () => {
+    const calls: string[] = [];
+    expect(replaceUrl("http://h/?c=a", { replaceState: (_s, _t, u) => void calls.push(String(u)) })).toBe(true);
+    expect(calls).toEqual(["http://h/?c=a"]);
+    const refusing = {
+      replaceState: () => {
+        throw new DOMException("opaque origin", "SecurityError");
+      },
+    };
+    expect(replaceUrl("http://h/?c=b", refusing)).toBe(false);
   });
 });
 

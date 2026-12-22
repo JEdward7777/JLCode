@@ -16,6 +16,7 @@
  *   node harness/peek/peek.mjs up --rounds 3      # then `chat "loop:"` → the D-79 card
  *   node harness/peek/peek.mjs up --keep          # restart: same config + conversations
  *   node harness/peek/peek.mjs up --empty         # no model config at all — the first run (D-111)
+ *   node harness/peek/peek.mjs up --prefix /x/y/  # mounted under a path prefix (X-05a), below
  *   node harness/peek/peek.mjs chat "hello there"
  *   node harness/peek/peek.mjs shot x24-normal --crop topbar
  *   node harness/peek/peek.mjs click ".tool-head" --shot x23-expanded
@@ -34,6 +35,15 @@
  * side safe.
  *
  *   JLCODE_PEEK_PORT=7811 JLCODE_PEEK_CDP_PORT=9421 node harness/peek/peek.mjs up
+ *
+ * ## `--prefix` — the app mounted under a path (X-05a)
+ *
+ * `up --prefix /x/y/` also starts `prefix-proxy.mjs` (the same one
+ * `test/prefix-mount.test.ts` drives) in front of the server, and `shot`/`click`
+ * then open `http://127.0.0.1:<proxy>/x/y/` — the page as a reverse proxy or the
+ * fleet relay would serve it. Every request, `Location` or cookie path that
+ * leaves the prefix is recorded, and `peek state` prints them: the count must be
+ * zero. `chat`/`new`/`state` keep talking to the server directly.
  *
  * ## `click` — the mouse, because some surfaces need one
  *
@@ -80,6 +90,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
+import { normalizePrefix } from "./prefix-proxy.mjs";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -294,9 +305,52 @@ async function cmdUp(flags) {
   server.unref();
 
   await waitFor(`http://127.0.0.1:${PORT}/health`, "server");
-  writeState({ serverPid: server.pid, port: PORT, cfgDir, dataDir, workDir, session: null });
+  writeState({ serverPid: server.pid, port: PORT, cfgDir, dataDir, workDir, session: null, prefix: null, proxyPid: null, proxyPort: null });
   process.stdout.write(fs.readFileSync(path.join(RUN_DIR, "serve.log"), "utf8"));
   console.log(`\npeek: server up on http://127.0.0.1:${PORT} (pid ${server.pid})`);
+  if (flags.prefix) await startProxy(flags.prefix);
+}
+
+const ESCAPES_FILE = path.join(RUN_DIR, "escapes.jsonl");
+
+/** `--prefix`: the prefix-stripping proxy, detached like the server, on a port
+ *  the OS picks (written to a file so `up` can wait for it). */
+async function startProxy(rawPrefix) {
+  const prefix = normalizePrefix(rawPrefix === true ? "/x/y" : rawPrefix);
+  const ready = path.join(RUN_DIR, "proxy-port");
+  fs.rmSync(ready, { force: true });
+  fs.writeFileSync(ESCAPES_FILE, "");
+  const log = fs.openSync(path.join(RUN_DIR, "proxy.log"), "w");
+  const proxy = spawn(
+    process.execPath,
+    [path.join(HERE, "prefix-proxy.mjs"), "--prefix", prefix, "--target", `http://127.0.0.1:${PORT}`, "--escapes", ESCAPES_FILE, "--ready", ready],
+    { detached: true, stdio: ["ignore", log, log] },
+  );
+  proxy.unref();
+  const deadline = Date.now() + 10000;
+  while (!fs.existsSync(ready) || fs.readFileSync(ready, "utf8") === "") {
+    if (Date.now() > deadline) throw new Error("prefix proxy did not come up — see proxy.log in the run dir");
+    await sleep(100);
+  }
+  const proxyPort = Number(fs.readFileSync(ready, "utf8"));
+  writeState({ prefix, proxyPid: proxy.pid, proxyPort });
+  console.log(`peek: mounted at http://127.0.0.1:${proxyPort}${prefix}/ (proxy pid ${proxy.pid}); escapes → ${ESCAPES_FILE}`);
+}
+
+/** What the proxy recorded leaving the prefix — must be empty. */
+function readEscapes() {
+  try {
+    return fs.readFileSync(ESCAPES_FILE, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  } catch {
+    return [];
+  }
+}
+
+/** The app's root page: through the proxy when mounted under a prefix. */
+function pageBase(state) {
+  return state.prefix && state.proxyPort
+    ? `http://127.0.0.1:${state.proxyPort}${state.prefix}/`
+    : `http://127.0.0.1:${state.port ?? PORT}/`;
 }
 
 /** Chrome is started lazily by `shot` and reused across shots.
@@ -510,7 +564,7 @@ async function openPage(flags) {
     // window is the viewport, whatever size it happens to be.
     console.log(`peek: on YOUR tab — ${page.target.title} (${page.target.url})`);
   } else {
-    const url = flags.url ?? `http://127.0.0.1:${state.port ?? PORT}/${session ? `?session=${session}` : ""}`;
+    const url = flags.url ?? `${pageBase(state)}${session ? `?session=${session}` : ""}`;
     await page.send("Emulation.setDeviceMetricsOverride", {
       width: VIEWPORT.width,
       height: VIEWPORT.height,
@@ -816,6 +870,16 @@ async function cmdNewSession() {
 
 async function cmdState(flags) {
   const state = readState();
+  if (state.prefix) {
+    const all = readEscapes();
+    const escapes = all.filter((e) => e.kind !== "browser-implicit");
+    const implicit = all.length - escapes.length;
+    console.log(
+      `peek: mounted at ${pageBase(state)} — ${escapes.length} escape(s) recorded` +
+        (implicit ? ` (+${implicit} browser-implicit /favicon.ico, not the app's)` : ""),
+    );
+    for (const e of escapes) console.log(`  ${JSON.stringify(e)}`);
+  }
   const session = flags.session ?? state.session;
   if (!session) throw new Error("no session yet — run `peek chat` or `peek new` first");
   const res = await fetch(`http://127.0.0.1:${state.port ?? PORT}/session/${session}/state`);
@@ -856,6 +920,7 @@ async function cmdDown({ quiet } = {}) {
   const stopped = [];
   for (const [what, pid] of [
     ["server", state.serverPid],
+    ["proxy", state.proxyPid],
     ["chrome", state.chromePid],
   ]) {
     if (!pid) continue;
@@ -866,7 +931,7 @@ async function cmdDown({ quiet } = {}) {
       /* already gone */
     }
   }
-  writeState({ serverPid: null, chromePid: null });
+  writeState({ serverPid: null, proxyPid: null, chromePid: null });
   // Say what was actually stopped: "down" over a port someone else is serving
   // means *nothing was touched*, and that should read as such.
   if (!quiet) console.log(stopped.length ? `peek: down — stopped ${stopped.join(", ")}` : "peek: down (nothing of ours was running)");

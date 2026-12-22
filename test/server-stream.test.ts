@@ -160,6 +160,20 @@ describe("static client serving", () => {
     expect(res.headers.get("cache-control")).toBe("no-cache");
   });
 
+  // X-05a: with a relative Vite base, a page served at the wrong depth asks for
+  // `…/deep/assets/…`. Answering that with index.html serves HTML as JavaScript —
+  // a page that fails silently — so a miss under any `assets/` is a plain 404.
+  it("an /assets/ miss is a 404, not the SPA fallback — at any depth", async () => {
+    const app = makeApp(webDir);
+    for (const p of ["/assets/missing.js", "/some/deep/assets/app.js"]) {
+      const res = await app.request(p);
+      expect(res.status, p).toBe(404);
+      expect(await res.text(), p).not.toContain("JLCode");
+    }
+    // The fallback itself is unchanged elsewhere.
+    expect((await app.request("/assets-ish/thing")).status).toBe(200);
+  });
+
   it("API routes still win over the static catch-all", async () => {
     const res = await makeApp(webDir).request("/health");
     expect((await res.json()).ok).toBe(true);

@@ -101,7 +101,7 @@ export function parseCookies(header: string | undefined | null): Record<string, 
 
 /** The guard installed on the Hono app when serving outward. */
 export interface AuthGuard {
-  /** Register the guard middleware + `/auth/login` before the app's routes. */
+  /** Register the guard middleware + `POST /login` before the app's routes. */
   install(app: Hono): void;
 }
 
@@ -117,10 +117,30 @@ function setCookieHeader(value: string, ttlMs: number): string {
   const maxAge = Math.floor(ttlMs / 1000);
   // No `Secure`: an outward bind may be plain HTTP behind Joshua's TLS proxy, and
   // Secure would drop the cookie there. HttpOnly + SameSite is the guard.
-  return `${COOKIE_NAME}=${value}; HttpOnly; Path=/; SameSite=Strict; Max-Age=${maxAge}`;
+  //
+  // No `Path` either (X-05a). Mounted under a prefix-stripping proxy the server
+  // cannot know the right one, but the browser can: its default is the request's
+  // directory, which is the mount for both places a cookie is set — `POST
+  // <mount>/login` and the one-hit `<mount>/?token=` — and `/` at the root.
+  return `${COOKIE_NAME}=${value}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}`;
 }
 
-function loginPage(error?: string): string {
+/** The app root, relative to the page at `pathname` (X-05a): the login page is
+ *  served at whatever path was asked for, and must post to `<mount>/login`
+ *  without knowing the mount. `/` and `/x` → `./`; `/a/b/c` → `../../`. */
+export function rootFor(pathname: string): string {
+  const depth = (pathname.match(/\//g)?.length ?? 0) - 1;
+  return depth > 0 ? "../".repeat(depth) : "./";
+}
+
+/** Where the one-hit redirect lands: the path asked for, minus the token, as a
+ *  relative URL (X-05a) — its last segment, `./`-led so a segment with a colon
+ *  never reads as a scheme. */
+export function cleanLocation(pathname: string): string {
+  return "./" + pathname.slice(pathname.lastIndexOf("/") + 1);
+}
+
+export function loginPage(root: string, error?: string): string {
   const banner = error ? `<p class="err">${error}</p>` : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -152,10 +172,10 @@ function loginPage(error?: string): string {
   f.addEventListener('submit', async (e) => {
     e.preventDefault();
     msg.textContent = '';
-    const res = await fetch('/auth/login', { method: 'POST',
+    const res = await fetch(${JSON.stringify(root + "login")}, { method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ password: document.getElementById('pw').value }) });
-    if (res.ok) location.replace('/');
+    if (res.ok) location.reload();
     else msg.textContent = 'Incorrect password.';
   });
 </script></body></html>`;
@@ -174,17 +194,18 @@ export function createAuthGuard(opts: AuthGuardOptions): AuthGuard {
     const url = new URL(c.req.url);
 
     // The login POST must reach its handler unauthenticated.
-    if (c.req.method === "POST" && url.pathname === "/auth/login") return next();
+    if (c.req.method === "POST" && url.pathname === "/login") return next();
 
     // One-hit setup URL: exchange the token for a cookie, then redirect to the
-    // clean path so the token doesn't linger in history/referer.
+    // clean path so the token doesn't linger in history/referer. Relative, so it
+    // stays under whatever prefix JLCode is mounted at (X-05a).
     const token = url.searchParams.get("token");
     if (token && oneHit.has(token)) {
       oneHit.delete(token);
       const cookie = signCookie(secrets.cookieSecret, Date.now() + ttlMs);
       return new Response(null, {
         status: 303,
-        headers: { Location: url.pathname, "Set-Cookie": setCookieHeader(cookie, ttlMs) },
+        headers: { Location: cleanLocation(url.pathname), "Set-Cookie": setCookieHeader(cookie, ttlMs) },
       });
     }
 
@@ -196,7 +217,7 @@ export function createAuthGuard(opts: AuthGuardOptions): AuthGuard {
     // Unauthenticated: a browser navigation gets the login page; anything else
     // (API/fetch/SSE) gets a 401 so nothing sensitive leaks.
     if (c.req.method === "GET" && wantsHtml(c)) {
-      return c.html(loginPage(), 401);
+      return c.html(loginPage(rootFor(url.pathname)), 401);
     }
     return c.json({ error: "authentication required" }, 401);
   };
@@ -204,7 +225,8 @@ export function createAuthGuard(opts: AuthGuardOptions): AuthGuard {
   return {
     install(app: Hono): void {
       app.use("*", guard);
-      app.post("/auth/login", async (c) => {
+      // One segment at the app root, so the cookie's default path is the mount.
+      app.post("/login", async (c) => {
         const body = (await c.req.json().catch(() => ({}))) as { password?: unknown };
         if (typeof body.password !== "string" || !verifyPassword(body.password, secrets.salt, secrets.passwordHash)) {
           return c.json({ error: "invalid password" }, 401);

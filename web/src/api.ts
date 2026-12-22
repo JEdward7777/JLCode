@@ -3,6 +3,12 @@
  * message, approve/deny, answer, switch mode), SSE down (live session events).
  * The event stream is the same one the session emits (session/types.ts) and
  * persistence projects (D-37) — the UI is just another subscriber (§11).
+ *
+ * **Every URL here is document-relative** (`"chat"`, never `"/chat"`, X-05a):
+ * the page is always the app's root, `<prefix>/`, so a relative URL lands on
+ * this JLCode whatever path it is mounted under — a reverse proxy's, or the
+ * fleet relay's `/i/<instance>/<pass>/`. `test/prefix-mount.test.ts` scans for
+ * a leading slash.
  */
 
 /**
@@ -531,7 +537,7 @@ export interface LoadedConversation {
 /** History for a directory (D-09). Defaults to the server's workspace; `"all"`
  *  crosses projects. Newest first, by `createdAt`. */
 export async function listConversations(dir?: "all"): Promise<ConversationRow[]> {
-  const res = await fetch(dir === "all" ? "/conversations?dir=all" : "/conversations");
+  const res = await fetch(dir === "all" ? "conversations?dir=all" : "conversations");
   if (!res.ok) return [];
   return ((await res.json()) as { conversations?: ConversationRow[] }).conversations ?? [];
 }
@@ -540,7 +546,7 @@ export async function listConversations(dir?: "all"): Promise<ConversationRow[]>
  *  no session, no rail card; the session is materialized by the first message. */
 export async function loadConversation(id: string): Promise<LoadedConversation> {
   // Encoded: a pasted link (X-50(1)) puts a stranger's string here.
-  const res = await fetch(`/conversation/${encodeURIComponent(id)}`);
+  const res = await fetch(`conversation/${encodeURIComponent(id)}`);
   if (!res.ok) {
     // An `ApiError`, so a linked peek can tell "no such conversation" (404, a
     // miss) from a failure worth retrying (X-50(1)).
@@ -567,14 +573,14 @@ export async function loadConversation(id: string): Promise<LoadedConversation> 
  *  a thread nobody has open can still be named; the server routes through a live
  *  session when one holds it, so the rail card can't go stale. */
 export async function renameConversation(id: string, title: string): Promise<void> {
-  await postJson(`/conversation/${id}/title`, { title });
+  await postJson(`conversation/${id}/title`, { title });
 }
 
 /** Remove a thread from the history list (X-12b). The server masks it with a
  *  reversible flag in the index rather than unlinking anything, so the files
  *  stay on disk and recovery by id keeps working. */
 export async function deleteConversation(id: string): Promise<void> {
-  const res = await fetch(`/conversation/${id}`, { method: "DELETE" });
+  const res = await fetch(`conversation/${id}`, { method: "DELETE" });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error ?? `could not delete conversation (${res.status})`);
@@ -583,7 +589,7 @@ export async function deleteConversation(id: string): Promise<void> {
 
 /** Create a fresh live session; returns its id. */
 export async function createSession(): Promise<string> {
-  const res = await fetch("/session", { method: "POST" });
+  const res = await fetch("session", { method: "POST" });
   if (!res.ok) throw new Error(`could not create session (${res.status})`);
   return (await res.json()).sessionId as string;
 }
@@ -591,55 +597,134 @@ export async function createSession(): Promise<string> {
 /** Close a session (D-43): the server hard-stops it and drops it from the bag,
  *  so it no longer appears in the roster. The conversation stays on disk. */
 export async function closeSession(id: string): Promise<void> {
-  await postJson(`/session/${id}/close`, {});
+  await postJson(`session/${id}/close`, {});
 }
 
 /** Reopen a closed sub-agent under its live parent (P9f). Resolves to the
  *  reopened session's id. */
 export async function reopenAgent(parentId: string, agentId: string): Promise<string> {
-  const body = (await postJson(`/session/${parentId}/agent/${encodeURIComponent(agentId)}/reopen`, {})) as { sessionId: string };
+  const body = (await postJson(`session/${parentId}/agent/${encodeURIComponent(agentId)}/reopen`, {})) as { sessionId: string };
   return body.sessionId;
 }
 
 /** Wake this session's subtree (P9f): interrupted and owing agents resume. */
 export async function wakeSession(id: string): Promise<WakeReport> {
-  const body = (await postJson(`/session/${id}/wake`, {})) as { wake: WakeReport };
+  const body = (await postJson(`session/${id}/wake`, {})) as { wake: WakeReport };
   return body.wake;
 }
 
 /** Bring a history thread back live without sending anything (P9f) — its open
  *  sub-agents load with it, at rest. Resolves to the session id. */
 export async function openConversation(id: string): Promise<string> {
-  const body = (await postJson(`/conversation/${encodeURIComponent(id)}/open`, {})) as { sessionId: string };
+  const body = (await postJson(`conversation/${encodeURIComponent(id)}/open`, {})) as { sessionId: string };
   return body.sessionId;
 }
 
 /** A history thread's agents (P9f), for nesting under its row. */
 export async function listTreeAgents(id: string): Promise<TreeAgent[]> {
-  const res = await fetch(`/conversation/${encodeURIComponent(id)}/agents`);
+  const res = await fetch(`conversation/${encodeURIComponent(id)}/agents`);
   if (!res.ok) throw new Error(`agents: ${res.status}`);
   return ((await res.json()) as { agents: TreeAgent[] }).agents;
 }
 
+/** The bus's re-open backoff (X-05a): 1 s doubling to a 30 s cap, ±20 % jitter. */
+export const BUS_RETRY = { firstMs: 1_000, capMs: 30_000, jitter: 0.2 } as const;
+
+/** How long to wait before re-open attempt `attempt` (0 = the first after a
+ *  failure). Jittered so a fleet of tabs that lost one instance together do not
+ *  come back in lock-step. */
+export function busRetryDelay(attempt: number, random: () => number = Math.random): number {
+  const base = Math.min(BUS_RETRY.capMs, BUS_RETRY.firstMs * 2 ** attempt);
+  return Math.round(base * (1 + BUS_RETRY.jitter * (2 * random() - 1)));
+}
+
+/** `EventSource.CLOSED` — a literal, so the bus logic also runs where there is no
+ *  global `EventSource` (the tests inject one). */
+const ES_CLOSED = 2;
+
+/** The slice of `EventSource` the bus uses; the browser's own satisfies it. */
+export interface BusSource {
+  readonly readyState: number;
+  onopen: ((ev: any) => void) | null;
+  onmessage: ((ev: any) => void) | null;
+  onerror: ((ev: any) => void) | null;
+  close(): void;
+}
+
+export interface BusDeps {
+  open: (url: string) => BusSource;
+  setTimeout: (fn: () => void, ms: number) => unknown;
+  clearTimeout: (handle: any) => void;
+  random: () => number;
+}
+
+const browserBusDeps = (): BusDeps => ({
+  open: (url) => new EventSource(url),
+  setTimeout: (fn, ms) => window.setTimeout(fn, ms),
+  clearTimeout: (h) => window.clearTimeout(h),
+  random: Math.random,
+});
+
 /** Subscribe to the instance's multiplexed event stream (D-43): all sessions'
  *  events tagged with sessionId, plus roster/added/removed lifecycle frames.
- *  Returns the EventSource so the caller can close it. */
-export function openBus(onFrame: (f: BusFrame) => void): EventSource {
-  const es = new EventSource("/events");
-  es.onmessage = (ev) => {
-    try {
-      onFrame(JSON.parse(ev.data) as BusFrame);
-    } catch {
-      /* ignore malformed frame */
-    }
+ *
+ *  **Re-opened when the browser gives up (X-05a).** An `EventSource` retries a
+ *  stream that dropped mid-way, but one that got an HTTP error — the fleet
+ *  relay's `502` while an instance is offline, a `403`, a restarting `serve`
+ *  answering nothing — goes to `CLOSED` and is never retried, which used to leave
+ *  the bus dead until a manual reload. So on `CLOSED` a fresh one is opened after
+ *  `busRetryDelay`, reset by a successful `open`. `onDown` fires on every error;
+ *  nothing here says "connected" — the caller learns that from the first
+ *  `roster` frame, so the indication stays truthful while retries fail.
+ *  Returns a handle whose `close` also cancels a pending re-open. */
+export function openBus(
+  onFrame: (f: BusFrame) => void,
+  onDown: () => void = () => {},
+  deps: BusDeps = browserBusDeps(),
+): { close(): void } {
+  let es: BusSource | null = null;
+  let timer: unknown = null;
+  let attempt = 0;
+  let closed = false;
+  const open = () => {
+    timer = null;
+    const src = deps.open("events");
+    es = src;
+    src.onopen = () => {
+      attempt = 0;
+    };
+    src.onmessage = (ev) => {
+      try {
+        onFrame(JSON.parse(ev.data) as BusFrame);
+      } catch {
+        /* ignore malformed frame */
+      }
+    };
+    src.onerror = () => {
+      if (closed || es !== src) return;
+      onDown();
+      if (src.readyState !== ES_CLOSED) return; // the browser is retrying this one itself
+      src.close();
+      es = null;
+      timer = deps.setTimeout(open, busRetryDelay(attempt++, deps.random));
+    };
   };
-  return es;
+  open();
+  return {
+    close() {
+      closed = true;
+      if (timer !== null) deps.clearTimeout(timer);
+      timer = null;
+      es?.close();
+      es = null;
+    },
+  };
 }
 
 /** Load a live session's tree (entries + active leaf + conversation id) so a
  *  reload/deep-link shows history and the branch arrows can be drawn (D-17). */
 export async function loadTree(id: string): Promise<LoadedTree> {
-  const res = await fetch(`/session/${id}`);
+  const res = await fetch(`session/${id}`);
   if (!res.ok) return { conversationId: null, activeLeaf: null, entries: [] };
   const data = (await res.json()) as {
     conversationId?: string;
@@ -651,20 +736,6 @@ export async function loadTree(id: string): Promise<LoadedTree> {
     activeLeaf: data.activeLeaf ?? null,
     entries: data.entries ?? [],
   };
-}
-
-/** Subscribe to the session's live event stream. Returns the EventSource so the
- *  caller can close it. `onEvent` fires for every event (each carries `type`). */
-export function openEvents(id: string, onEvent: (e: WireEvent) => void): EventSource {
-  const es = new EventSource(`/session/${id}/events`);
-  es.onmessage = (ev) => {
-    try {
-      onEvent(JSON.parse(ev.data) as WireEvent);
-    } catch {
-      /* ignore malformed frame */
-    }
-  };
-  return es;
 }
 
 /** A refused request, with the body it was refused with. The message is the
@@ -769,7 +840,7 @@ export async function sendChat(
   text: string,
   opts: { conversationId?: string; leaf?: string | null } = {},
 ): Promise<{ sessionId: string }> {
-  const body = await postJson("/chat", {
+  const body = await postJson("chat", {
     ...(id ? { sessionId: id } : {}),
     ...(opts.conversationId ? { conversationId: opts.conversationId } : {}),
     ...(opts.leaf ? { leaf: opts.leaf } : {}),
@@ -794,7 +865,7 @@ export async function approve(
     learned?: LearnAnswers;
   },
 ): Promise<void> {
-  await postJson(`/session/${id}/approve`, decision);
+  await postJson(`session/${id}/approve`, decision);
 }
 
 /** Per-instance identity from GET /config: which config is selected and, since
@@ -811,7 +882,7 @@ export interface InstanceConfig {
 /** The instance's config + workspace. Fetched once on load; `serve` is pinned to
  *  the directory it was launched in, so this doesn't change under us. */
 export async function fetchConfig(): Promise<InstanceConfig | null> {
-  const res = await fetch("/config");
+  const res = await fetch("config");
   if (!res.ok) return null;
   return (await res.json()) as InstanceConfig;
 }
@@ -819,7 +890,7 @@ export async function fetchConfig(): Promise<InstanceConfig | null> {
 /** MCP server status for the panel (P7b) — read-only; settings files are the
  *  source of truth and are edited by hand or via `jlcode mcp`. */
 export async function fetchMcpStatus(): Promise<McpStatus> {
-  const res = await fetch("/mcp");
+  const res = await fetch("mcp");
   if (!res.ok) throw new Error(`request failed (${res.status})`);
   return (await res.json()) as McpStatus;
 }
@@ -827,36 +898,36 @@ export async function fetchMcpStatus(): Promise<McpStatus> {
 /** Rename the thread (X-09). The auto-title runs once after the first exchange;
  *  this is the hand-edit, and it pins — auto never overwrites it. */
 export async function setTitle(id: string, title: string): Promise<void> {
-  await postJson(`/session/${id}/title`, { title });
+  await postJson(`session/${id}/title`, { title });
 }
 
 /** Answer a pending ask_user (D-18): a single string, or per-question answers. */
 export async function answer(id: string, payload: string | AskAnswer[]): Promise<void> {
-  await postJson(`/session/${id}/answer`, typeof payload === "string" ? { text: payload } : { answers: payload });
+  await postJson(`session/${id}/answer`, typeof payload === "string" ? { text: payload } : { answers: payload });
 }
 
 /** Switch capability mode and/or approval policy for the session (D-07/D-08). */
 export async function setMode(id: string, patch: { mode?: Mode; approval?: ApprovalPolicy }): Promise<void> {
-  await postJson(`/session/${id}/mode`, patch);
+  await postJson(`session/${id}/mode`, patch);
 }
 
 /** Switch the live compaction trigger mode (D-27, P6c); persisted as the config
  *  default like mode/approval. */
 export async function setTriggerMode(id: string, mode: TriggerMode): Promise<void> {
-  await postJson(`/session/${id}/trigger-mode`, { mode });
+  await postJson(`session/${id}/trigger-mode`, { mode });
 }
 
 /** Compaction control (D-27, P6c): resolve a pending pre-send pause (`skip:true`
  *  skips a cancelable pause), or compact on demand (manual/suggest "Compact now"). */
 export async function compact(id: string, opts: { skip?: boolean } = {}): Promise<void> {
-  await postJson(`/session/${id}/compact`, opts);
+  await postJson(`session/${id}/compact`, opts);
 }
 
 /** Resume a turn paused on the tool-round budget (D-79) — the Continue button.
  *  The budget doubles and the loop picks up where it paused. `dontAskAgain`
  *  (P9d, D-89) also switches the pause off for this thread and its sub-agents. */
 export async function continueRun(id: string, opts: { dontAskAgain?: boolean } = {}): Promise<void> {
-  await postJson(`/session/${id}/continue`, opts.dontAskAgain ? { dontAskAgain: true } : {});
+  await postJson(`session/${id}/continue`, opts.dontAskAgain ? { dontAskAgain: true } : {});
 }
 
 /** Recover from a stalled persistence write (D-46): retry the queued records, or
@@ -866,7 +937,7 @@ export async function resolvePersistence(
   id: string,
   opts: { discard?: boolean } = {},
 ): Promise<SessionState & { recovered?: boolean; discarded?: number }> {
-  return (await postJson(`/session/${id}/persistence`, opts)) as SessionState & {
+  return (await postJson(`session/${id}/persistence`, opts)) as SessionState & {
     recovered?: boolean;
     discarded?: number;
   };
@@ -875,7 +946,7 @@ export async function resolvePersistence(
 /** Set / raise / clear a thread's own spend cap in USD (D-33): it limits that
  *  thread plus every agent under it (X-64b). null clears it. */
 export async function setCap(id: string, capUsd: number | null): Promise<void> {
-  await postJson(`/session/${id}/cap`, { capUsd });
+  await postJson(`session/${id}/cap`, { capUsd });
 }
 
 /** Global stop (D-34): "hard" aborts the LLM + kills foreground commands +
@@ -884,14 +955,14 @@ export async function setCap(id: string, capUsd: number | null): Promise<void> {
  *  "Stop and kill processes" (P10b/P10c) — the hard Stop on a working session,
  *  and on every session below it, plus every background process. */
 export async function stopSession(id: string, scope: "hard" | "soft", opts: { killProcesses?: boolean } = {}): Promise<void> {
-  await postJson(`/session/${id}/stop`, opts.killProcesses ? { scope, killProcesses: true } : { scope });
+  await postJson(`session/${id}/stop`, opts.killProcesses ? { scope, killProcesses: true } : { scope });
 }
 
 /** The session's settled state, pauses included — what to believe when a POST
  *  failed and the local copy can no longer be trusted (X-21/D-57). Distinct from
  *  `loadTree`'s `GET /session/:id`, which answers with the tree and no pause. */
 export async function fetchSessionState(id: string): Promise<SessionState> {
-  const res = await fetch(`/session/${id}/state`);
+  const res = await fetch(`session/${id}/state`);
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(err.error ?? `request failed (${res.status})`);
@@ -903,17 +974,17 @@ export async function fetchSessionState(id: string): Promise<SessionState> {
  *  tripped, or against a request that has gone quiet. Appends nothing to the
  *  conversation: the same prefix is simply sent again. */
 export async function retryTurn(id: string): Promise<SessionState> {
-  return (await postJson(`/session/${id}/retry`, {})) as SessionState;
+  return (await postJson(`session/${id}/retry`, {})) as SessionState;
 }
 
 /** Kill one background task (D-34). */
 export async function killTask(id: string, taskId: string): Promise<void> {
-  await postJson(`/session/${id}/task/${taskId}/kill`, {});
+  await postJson(`session/${id}/task/${taskId}/kill`, {});
 }
 
 /** Queue a message for the next turn boundary (D-34). */
 export async function queueMessage(id: string, text: string): Promise<void> {
-  await postJson(`/session/${id}/queue`, { text });
+  await postJson(`session/${id}/queue`, { text });
 }
 
 /** Commit the todo list as the user left it (X-31). Sent when they leave edit
@@ -924,7 +995,7 @@ export async function setTodos(
   // An omitted `note` keeps whatever note the item already carries, server-side.
   items: { id?: string; text: string; done: boolean; note?: string }[],
 ): Promise<void> {
-  const res = await fetch(`/session/${id}/todos`, {
+  const res = await fetch(`session/${id}/todos`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ items }),
@@ -937,20 +1008,20 @@ export async function setTodos(
 
 /** Replace the whole pending queue — the edit/cancel affordance (D-34). */
 export async function setQueue(id: string, queue: { text: string }[]): Promise<void> {
-  await postJson(`/session/${id}/queue`, { queue });
+  await postJson(`session/${id}/queue`, { queue });
 }
 
 /** Switch the active branch: point the active leaf at an existing entry (D-10).
  *  Answers with the settled state, which now names the branch's model (D-87). */
 export async function rewind(id: string, entryId: string): Promise<SessionState> {
-  return (await postJson(`/session/${id}/rewind`, { entryId })) as SessionState;
+  return (await postJson(`session/${id}/rewind`, { entryId })) as SessionState;
 }
 
 /** Every model config, grouped by key, the thread's own group first (X-56 Q3),
  *  plus the config the branch in view will run next — the picker's one source
  *  of truth for "current" (the binding read fresh, or the switch's id). */
 export async function fetchConfigs(sessionId: string): Promise<{ groups: ConfigGroup[]; currentConfigId: string | null }> {
-  const res = await fetch(`/configs?session=${encodeURIComponent(sessionId)}`);
+  const res = await fetch(`configs?session=${encodeURIComponent(sessionId)}`);
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new ApiError(err.error ?? `request failed (${res.status})`, res.status, err);
@@ -971,7 +1042,7 @@ export async function switchModel(
    *  the thread's key is no longer that one. */
   acknowledged?: { expectFrom: string | null },
 ): Promise<SessionState & { switch: "applied" | "pending" }> {
-  return await postJson(`/session/${id}/model`, {
+  return await postJson(`session/${id}/model`, {
     configId,
     ...(acknowledged ? { acknowledgeKeyChange: true, expectFrom: acknowledged.expectFrom } : {}),
   });
@@ -981,7 +1052,7 @@ export async function switchModel(
  *  the pick may have landed or been dropped already — the state says which
  *  model the branch in view now runs. */
 export async function cancelPendingModel(id: string): Promise<SessionState & { cancelled: boolean }> {
-  const res = await fetch(`/session/${id}/model/pending`, { method: "DELETE" });
+  const res = await fetch(`session/${id}/model/pending`, { method: "DELETE" });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
     throw new ApiError(err.error ?? `request failed (${res.status})`, res.status, err);
@@ -991,12 +1062,12 @@ export async function cancelPendingModel(id: string): Promise<SessionState & { c
 
 /** Pencil-edit a message: fork a sibling with new text and run a turn (D-17). */
 export async function editFork(id: string, entryId: string, text: string): Promise<void> {
-  await postJson(`/session/${id}/edit`, { entryId, text });
+  await postJson(`session/${id}/edit`, { entryId, text });
 }
 
 /** The verbose debug journal for a conversation — the "Halp!" record (D-15). */
 export async function fetchJournal(conversationId: string): Promise<JournalRecord[]> {
-  const res = await fetch(`/conversation/${conversationId}/journal`);
+  const res = await fetch(`conversation/${conversationId}/journal`);
   if (!res.ok) return [];
   const data = (await res.json()) as { records?: JournalRecord[] };
   return data.records ?? [];
@@ -1053,15 +1124,15 @@ async function jsonOrThrow<T>(res: Response): Promise<T> {
 }
 
 export async function fetchConfigFields(): Promise<FieldSpec[]> {
-  return (await jsonOrThrow<{ fields: FieldSpec[] }>(await fetch("/model-config-fields"))).fields;
+  return (await jsonOrThrow<{ fields: FieldSpec[] }>(await fetch("model-config-fields"))).fields;
 }
 
 export async function fetchManagedConfigs(): Promise<{ configs: ManagedConfig[]; workingDir: string }> {
-  return await jsonOrThrow(await fetch("/model-configs"));
+  return await jsonOrThrow(await fetch("model-configs"));
 }
 
 export async function fetchModelCatalog(): Promise<{ models: CatalogModel[]; fetchedAt: string | null; error?: string }> {
-  return await jsonOrThrow(await fetch("/model-catalog"));
+  return await jsonOrThrow(await fetch("model-catalog"));
 }
 
 const sendJson = (method: string, body?: unknown): RequestInit => ({
@@ -1072,7 +1143,7 @@ const sendJson = (method: string, body?: unknown): RequestInit => ({
 /** Create a config (blank or a clone). Field problems come back as an
  *  {@link ApiError} whose body has `fieldErrors`. */
 export async function createManagedConfig(values: Record<string, FieldValue>, key: KeyChoice): Promise<ManagedConfig> {
-  return (await jsonOrThrow<{ config: ManagedConfig }>(await fetch("/model-configs", sendJson("POST", { values, key })))).config;
+  return (await jsonOrThrow<{ config: ManagedConfig }>(await fetch("model-configs", sendJson("POST", { values, key })))).config;
 }
 
 export async function updateManagedConfig(
@@ -1080,14 +1151,14 @@ export async function updateManagedConfig(
   values: Record<string, FieldValue>,
   key: KeyChoice,
 ): Promise<{ config: ManagedConfig; rotated: number }> {
-  return await jsonOrThrow(await fetch(`/model-configs/${encodeURIComponent(id)}`, sendJson("PUT", { values, key })));
+  return await jsonOrThrow(await fetch(`model-configs/${encodeURIComponent(id)}`, sendJson("PUT", { values, key })));
 }
 
 export async function deleteManagedConfig(id: string, newDefaultId?: string): Promise<void> {
   const q = newDefaultId ? `?newDefault=${encodeURIComponent(newDefaultId)}` : "";
-  await jsonOrThrow(await fetch(`/model-configs/${encodeURIComponent(id)}${q}`, sendJson("DELETE")));
+  await jsonOrThrow(await fetch(`model-configs/${encodeURIComponent(id)}${q}`, sendJson("DELETE")));
 }
 
 export async function setManagedDefault(id: string): Promise<void> {
-  await jsonOrThrow(await fetch(`/model-configs/${encodeURIComponent(id)}/default`, sendJson("POST")));
+  await jsonOrThrow(await fetch(`model-configs/${encodeURIComponent(id)}/default`, sendJson("POST")));
 }

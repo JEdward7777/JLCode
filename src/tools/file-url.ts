@@ -75,9 +75,11 @@ function sha256(file: string): string {
 }
 
 /** `/conversation/<id>/file/<token>/<index>` — the shape the server serves and
- *  the only thing the agent is ever told. Root-relative on purpose: it resolves
- *  against whatever origin the browser already has, so it survives a session
- *  reached over a tunnel as readily as one on localhost. */
+ *  the only thing the agent is ever told. Root-absolute, and minted that way
+ *  still: old conversations hold this form and agents were taught it. It does
+ *  **not** resolve on its own once JLCode is mounted under a path prefix (a
+ *  reverse proxy, the fleet relay) — the browser's `renderMarkdown` turns any
+ *  single-slash `href`/`src` in agent output into `./…`, which does (X-05a). */
 export function fileUrl(conversationId: string, token: string, index: number): string {
   return `/conversation/${encodeURIComponent(conversationId)}/file/${encodeURIComponent(token)}/${index}`;
 }

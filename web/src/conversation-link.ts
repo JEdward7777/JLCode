@@ -275,3 +275,16 @@ export function withLink(href: string, link: Link): string | null {
   url.searchParams.delete(other);
   return url.toString();
 }
+
+/** Put `href` in the address bar without navigating; false if refused. Older
+ *  engines throw on `replaceState` in an opaque-origin (sandboxed) document, as
+ *  JLCode is under the fleet relay (X-05a) — that costs only the address-bar
+ *  link, never the render that asked for it. */
+export function replaceUrl(href: string, history: Pick<History, "replaceState"> = window.history): boolean {
+  try {
+    history.replaceState({}, "", href);
+    return true;
+  } catch {
+    return false;
+  }
+}

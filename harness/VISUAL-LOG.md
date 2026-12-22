@@ -2208,3 +2208,29 @@ background script (`serve.sh`: prints "Listening on http://127.0.0.1:8080" after
   command or another tool runs. It sits just *above* the running-commands panel, where the wait line goes
   (`x69c-r2-tool-round-working-word.png`). It reads as "the turn is still going" and does not look odd next to
   the panel, so I kept it.
+
+## X-05a — JLCode under a path prefix · 2026-12-22 · ✅ looked good
+
+**Setup:** `peek up --prefix /x/y/` on 7821/9421, the fake driver, Chrome for Testing 159 (Playwright's chromium
+symlinked as `google-chrome` on `PATH`, H-28). The new `harness/peek/prefix-proxy.mjs` sat in front of the server,
+stripping `/x/y` and recording every request, `Location` or cookie path that left the prefix. `chat` seeded a thread
+with `hello`, `read: shot.png` (an attachment) and `show: shot.png` (a `file_url` image written into markdown as
+`/conversation/…`, the root-absolute form).
+
+- `x05a-prefix.png` — `http://127.0.0.1:<proxy>/x/y/`. The page loaded (relative `./assets/…`), the bus was connected
+  (green dot), and the URL picked up `?c=…` under the prefix. The attachment thumbnail and the agent's markdown image
+  both rendered: the second one only works because `renderMarkdown` turned `/conversation/…` into `./conversation/…`.
+- Sending from the composer (`.composer textarea` → Send) answered "You said: sent from the prefixed page". Closing
+  the session moved it to HISTORY, and clicking the row opened the peek. The URL stayed `/x/y/?c=…` throughout.
+- `x05a-prefix-link.png` — the conversation link opened at the **bare** prefix, `/x/y?c=cv_…`, in a fresh tab. The
+  proxy redirected to `/x/y/?c=cv_…` (query kept), and the HISTORY peek opened with both images loaded from disk.
+  This doubles as the reload check.
+- `peek state`: **0 escapes recorded** after all of the above. A bare `GET /favicon.ico` is the browser's own
+  request, made when a document with no icon link (a shared file opened from a link) is opened top-level. Since R1 the
+  proxy lists it separately as `browser-implicit` and does not count it as an app escape.
+- `x05a-root.png` — the same build at the root (`up --keep`, no prefix): page, bus, a `show:` image and the `?c=`
+  link all as before. `/assets/nope.js` → 404 `text/plain` (it used to be index.html).
+- Not peeked: the bus re-open after a `502` in a real browser (peek opens one tab per command, so it can't hold a
+  page open across a server restart). `test/prefix-mount.test.ts` covers it through the same proxy with a
+  spec-following `EventSource`. Sign-in under a prefix was not peeked either (peek binds to localhost, which has no
+  auth); the same test walks it.

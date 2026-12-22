@@ -24,6 +24,17 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-22 (X-05a ✅ — JLCode serves under any path prefix; ratchet, X-05b next).** **Next free ids: D-125, X-71, H-50.**
+>
+> X-05a (D-124; R1 CLEAN): every URL the client and server hand out is document-relative (`api.ts`, Vite `base: "./"`,
+> favicon, attachment URLs, agent markdown links via a `renderMarkdown` hook), sign-in works under a mount (`POST /login`,
+> a cookie with no `Path`, a relative one-hit redirect), and the event bus re-opens with backoff after an HTTP error such
+> as the relay's `502`. Also: `/assets/` misses 404, `CSP: sandbox` on file and attachment bytes, an SSE `: keepalive`
+> after 25 s idle. Guarded by a source scan and a walk through `harness/peek/prefix-proxy.mjs` with zero escapes;
+> `peek up --prefix /x/y/` gives the real-browser look. Free tiers green: **1825**. **Next: X-05b** (instance identity,
+> pairing and the connector). Ratchet stop point: X-05d pushed. Still pending: Joshua's confirmation of the required
+> `ALLOWED_GITHUB_IDS` allowlist (D-123).
+
 > **Resume block — 2026-12-21 (X-05·0 ✅ — the fleet proxy's settled design; ratchet, X-05a next).** **Next free ids: D-124, X-71, H-50.**
 >
 > X-05·0 (D-123; R1–R8 FIX → R9 CLEAN; docs only): DECISIONS "X-05 — fleet proxy: settled design" turns D-122 into a
@@ -3154,7 +3165,7 @@ lifecycle (connect, reconnect, cancel, batching, chunking); security of many ins
 network or a paid tier. It may sharpen the slice texts below; it must not contradict D-122 without flagging it.
 Fresh reviewers check it against the code and Cloudflare's docs until a round is CLEAN.
 
-### X-05a — JLCode serves under any path prefix (main app, Tier-0 + peek)
+### X-05a — JLCode serves under any path prefix (main app, Tier-0 + peek) ✅ *(2026-12-22, D-124 — R1 CLEAN; 1825 green; peeked, VISUAL-LOG)*
 Per DECISIONS "X-05 — fleet proxy: settled design" §1 (the inventory is there, file + symbol): every URL the web
 client and server hand out becomes document-relative — `fetch`/`EventSource` in `web/src/api.ts`, Vite `base: "./"`,
 the favicon, `attachmentUrl`, a `renderMarkdown` hook that makes root-absolute `href`/`src` in agent output relative

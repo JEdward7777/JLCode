@@ -5,12 +5,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <!-- Vite copies `web/public/` to the build root, and the Hono static route
          already knows `.svg` — so this is served at `/favicon.svg` in dev and
-         from `dist/web` in production with no other wiring. -->
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+         from `dist/web` in production with no other wiring. Relative, like
+         every URL the app hands out, so it works under any mount prefix (X-05a). -->
+    <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <title>JLCode</title>
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="./src/main.tsx"></script>
   </body>
 </html>

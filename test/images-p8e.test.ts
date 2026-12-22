@@ -265,7 +265,8 @@ describe("what the browser is handed (D-78j)", () => {
     expect(tool.attachments[0].mime).toBe("image/png");
     expect(tool.attachments[0].name).toBe("shots/screenshot image 1");
     expect(tool.attachments[0].bytes).toBeGreaterThan(0);
-    expect(tool.attachments[0].url).toBe(`/conversation/${tree.conversationId}/attachment/${tool.id}/0`);
+    // Document-relative, so it resolves under any mount prefix (X-05a).
+    expect(tool.attachments[0].url).toBe(`conversation/${tree.conversationId}/attachment/${tool.id}/0`);
     // The point of the whole shape: the transcript JSON carries no base64 blob.
     // A PNG's signature survives base64 as `iVBORw0KGgo`, so that is the string
     // that must not be in there.
@@ -281,6 +282,7 @@ describe("what the browser is handed (D-78j)", () => {
     expect(res.headers.get("content-type")).toBe("image/png");
     expect(res.headers.get("cache-control")).toContain("immutable");
     expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(res.headers.get("content-security-policy")).toBe("sandbox"); // X-05a
     const bytes = Buffer.from(await res.arrayBuffer());
     expect(bytes.byteLength).toBe(tool.attachments[0].bytes);
     expect(bytes.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -332,7 +334,7 @@ describe("what the browser is handed (D-78j)", () => {
       const tool = frames.map(tolerantEntry).find((e) => e?.type === "tool");
       expect(tool, `no tool entry frame on ${url}`).toBeTruthy();
       expect(tool.attachments).toHaveLength(1);
-      expect(tool.attachments[0].url).toMatch(/^\/conversation\/[^/]+\/attachment\/[^/]+\/0$/);
+      expect(tool.attachments[0].url).toMatch(/^conversation\/[^/]+\/attachment\/[^/]+\/0$/);
       // …and still no bytes on the bus.
       expect(JSON.stringify(tool)).not.toContain("iVBORw0KGgo");
     }

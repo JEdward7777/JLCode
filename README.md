@@ -495,6 +495,12 @@ interactively, off argv), or `--password <pw>` (discouraged). The password is
 stored hashed; sessions use an httpOnly signed cookie that survives a restart.
 A single-use sign-in URL is always printed so the first login is one click.
 
+**Behind a reverse proxy, any path works.** Every URL JLCode hands out is
+relative, so it can be mounted under a prefix (`https://host/tools/jlcode/`)
+as well as at a root. The proxy strips the prefix before forwarding, and
+redirects the bare prefix to the same path with a trailing slash
+(`/tools/jlcode` → `/tools/jlcode/`). JLCode itself needs no setting for it.
+
 Other flags: `--port <n>` (default `4517`, or `$JLCODE_PORT`) and
 `--config <name>` to pin a config regardless of the directory binding.
 

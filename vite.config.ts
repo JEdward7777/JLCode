@@ -11,6 +11,10 @@ import { fileURLToPath } from "node:url";
 
 export default defineConfig({
   root: fileURLToPath(new URL("./web", import.meta.url)),
+  // Relative asset URLs (`./assets/…`), so the built page works under any mount
+  // prefix — a reverse proxy's, or the fleet relay's (X-05a). The lazy mermaid
+  // chunk resolves against `import.meta.url` and needs nothing more.
+  base: "./",
   build: {
     outDir: fileURLToPath(new URL("./dist/web", import.meta.url)),
     emptyOutDir: true,

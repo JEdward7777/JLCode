@@ -93,7 +93,10 @@ const STATIC_TYPES: Record<string, string> = {
 };
 
 /** Resolve a URL path to a file under `root`, guarding against traversal, with
- *  SPA fallback to index.html. Returns null only if index.html itself is gone. */
+ *  SPA fallback to index.html. Returns null if index.html itself is gone, or for
+ *  a miss under `/assets/` (X-05a): with a relative Vite base, a page loaded at
+ *  the wrong depth asks for `…/x/assets/…`, and answering that with index.html
+ *  serves HTML as JavaScript — a page that fails silently. A 404 says why. */
 function resolveStatic(root: string, urlPath: string): string | null {
   const base = path.resolve(root);
   const index = path.join(base, "index.html");
@@ -102,7 +105,14 @@ function resolveStatic(root: string, urlPath: string): string | null {
   const candidate = path.resolve(base, "." + rel);
   const inside = candidate === base || candidate.startsWith(base + path.sep);
   if (inside && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+  if (isAssetPath(urlPath)) return null;
   return fs.existsSync(index) ? index : null; // SPA fallback (and traversal → index)
+}
+
+/** A request for a built asset — never answered with the SPA fallback. Matches
+ *  `/assets/…` at any depth, since a wrong-depth page asks for `/a/assets/…`. */
+function isAssetPath(urlPath: string): boolean {
+  return /(^|\/)assets\//.test(urlPath);
 }
 
 /** What a static file may be cached as (D-80).
@@ -126,6 +136,28 @@ function cacheControlFor(file: string): string {
     : "no-cache"; // revalidate every load — index.html names the current build
 }
 
+/** How long an event stream may sit silent before it gets a comment (X-05a). */
+export const SSE_KEEPALIVE_MS = 25_000;
+/** An SSE comment: `EventSource` ignores it; any intermediary — the fleet relay,
+ *  a reverse proxy with an idle cutoff — sees a stream that is still alive. */
+const SSE_KEEPALIVE = ": keepalive\n\n";
+
+/** Wait for a stream's next wake-up, or `SSE_KEEPALIVE_MS` of silence. Resolves
+ *  true when woken and false on the timeout; `setWake` installs the waker, which
+ *  the stream's `bump` clears before calling (so a stale one never fires twice). */
+function idleUntil(setWake: (w: (() => void) | null) => void): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => {
+      setWake(null);
+      resolve(false);
+    }, SSE_KEEPALIVE_MS);
+    setWake(() => {
+      clearTimeout(timer);
+      resolve(true);
+    });
+  });
+}
+
 /**
  * Where the browser fetches one attachment's bytes (P8e, D-78j).
  *
@@ -133,9 +165,13 @@ function cacheControlFor(file: string): string {
  * straight from disk with no session in sight — one route then serves a live
  * thread and an old one identically, which is the X-11 property that a live
  * entry and a loaded one must render the same way.
+ *
+ * **Document-relative** (X-05a): the page is always the app's root, so this
+ * resolves under whatever prefix JLCode is mounted at. Computed per response by
+ * `entryView` and never persisted, so the form can change freely.
  */
 function attachmentUrl(convId: string, entryId: string, index: number): string {
-  return `/conversation/${encodeURIComponent(convId)}/attachment/${encodeURIComponent(entryId)}/${index}`;
+  return `conversation/${encodeURIComponent(convId)}/attachment/${encodeURIComponent(entryId)}/${index}`;
 }
 
 /** The browser's view of an entry. `convId` is only needed to address
@@ -425,7 +461,7 @@ export function createServer(deps: ServerDeps): {
     return sw ? sw.configId : deps.resolveConfig()?.id;
   };
 
-  // Outward-bind auth (D-40): guard every route + expose /auth/login. Installed
+  // Outward-bind auth (D-40): guard every route + expose POST /login. Installed
   // first so the middleware wraps all handlers below (localhost bind = no auth).
   deps.auth?.install(app);
 
@@ -830,7 +866,7 @@ export function createServer(deps: ServerDeps): {
         while (!stream.aborted) {
           while (queue.length > 0) await stream.writeSSE({ data: JSON.stringify(queue.shift()) });
           if (stream.aborted) break;
-          await new Promise<void>((resolve) => (wake = resolve));
+          if (!(await idleUntil((w) => (wake = w))) && !stream.aborted) await stream.write(SSE_KEEPALIVE);
         }
       } finally {
         unsub();
@@ -875,7 +911,7 @@ export function createServer(deps: ServerDeps): {
         while (!stream.aborted) {
           while (queue.length > 0) await stream.writeSSE({ data: JSON.stringify(queue.shift()) });
           if (stream.aborted) break;
-          await new Promise<void>((resolve) => (wake = resolve));
+          if (!(await idleUntil((w) => (wake = w))) && !stream.aborted) await stream.write(SSE_KEEPALIVE);
         }
       } finally {
         unsub();
@@ -1403,6 +1439,9 @@ export function createServer(deps: ServerDeps): {
         // Not `immutable`: the file can change under a URL that stays valid.
         "cache-control": "private, no-cache",
         "x-content-type-options": "nosniff",
+        // An agent-shared file opened top-level runs no script and gets an opaque
+        // origin, so a crafted HTML/SVG can never act as JLCode (X-05a).
+        "content-security-policy": "sandbox",
       },
     });
   });
@@ -1437,6 +1476,8 @@ export function createServer(deps: ServerDeps): {
         // browser that re-sniffs could still find HTML in a crafted polyglot, so
         // it is told not to.
         "x-content-type-options": "nosniff",
+        // …and if it does find a document anyway, it runs sandboxed (X-05a).
+        "content-security-policy": "sandbox",
       },
     });
   });
@@ -1578,7 +1619,9 @@ export function createServer(deps: ServerDeps): {
   if (deps.staticDir) {
     const root = deps.staticDir;
     app.get("*", async (c) => {
-      const file = resolveStatic(root, new URL(c.req.url).pathname);
+      const pathname = new URL(c.req.url).pathname;
+      const file = resolveStatic(root, pathname);
+      if (!file && isAssetPath(pathname)) return c.text("no such asset", 404);
       if (!file) return c.text("client not built (run `npm run build`)", 404);
       const data = await fs.promises.readFile(file);
       return new Response(data, {

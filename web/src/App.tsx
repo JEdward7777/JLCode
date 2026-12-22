@@ -144,6 +144,7 @@ import {
   resolveLink,
   waitingNoticeStep,
   withLink,
+  replaceUrl,
   type LinkResolution,
   type RelinkResolution,
   type WaitingNotice,
@@ -550,9 +551,10 @@ export function App() {
 
   // One connection for the whole instance (D-43).
   useEffect(() => {
-    const es = openBus(onFrame);
-    es.onerror = () => setConnected(false);
-    return () => es.close();
+    // Re-opened with backoff if the browser gives up on it (X-05a); `connected`
+    // turns true again only on the fresh roster frame.
+    const bus = openBus(onFrame, () => setConnected(false));
+    return () => bus.close();
   }, [onFrame]);
 
   // ---- Persisted history (X-12). ----
@@ -1281,7 +1283,7 @@ export function App() {
   useEffect(() => {
     const link = linkFor({ peekId, focusedId, focusedConversationId });
     const href = link && withLink(window.location.href, link);
-    if (href) window.history.replaceState({}, "", href);
+    if (href) replaceUrl(href);
   }, [peekId, focusedId, focusedConversationId]);
 
   // The waiting notice lands on the pane once nothing covers it (R4) — now, or
