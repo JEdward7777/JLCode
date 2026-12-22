@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { renderMarkdown, renderMermaid, hasMermaid } from "./markdown";
 import { argFields, editArgs, editsGist, fileArgs, formatBytes, outputStats, prettyArgs, summarizeArgs } from "./tool-view";
 import { askGist, askStatus, readAsk, type AnswerShape, type AskRecord } from "./ask-view";
@@ -10,7 +10,17 @@ import { copySource, copyText } from "./clipboard";
 import { pathToLeaf, childrenOf, leafOf } from "./tree";
 import { composerBusy, hungFor, needsViewResync, turnActive } from "./session-state";
 import { waitStatusText, waitStatusTitle, type ActiveWait } from "./wait-status";
-import { fitModelLabel } from "./model-label";
+import { fitModelLabel, MODEL_CHIP_SHORT_CHARS } from "./model-label";
+import {
+  escapeClosesRail,
+  NARROW_MAX_PX,
+  railFocusOnOpen,
+  railRefocusIndex,
+  RAIL_ID,
+  railDrawerStep,
+  railWaitingCount,
+  type RailDrawerEvent,
+} from "./narrow";
 import { capBannerText, capRaise, spendFigures, usd } from "./spend";
 import { ModelManager } from "./ModelManager";
 import { OPENROUTER_KEYS_URL } from "./model-manager";
@@ -261,6 +271,75 @@ export function App() {
   // reset on focus change.
   const [journal, setJournal] = useState<JournalRecord[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  /** The session rail as a drawer, on a narrow screen only (X-05f) — CSS ignores
+   *  the flag above the breakpoint. Not persisted: see `narrow.ts`. */
+  const [railOpen, setRailOpen] = useState(false);
+  const railDrawer = useCallback((e: RailDrawerEvent) => setRailOpen((open) => railDrawerStep(open, e)), []);
+  useEffect(() => {
+    if (!railOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && escapeClosesRail(e.target as Element | null, e.defaultPrevented)) railDrawer("escape");
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [railOpen, railDrawer]);
+  // Growing past the breakpoint shuts the drawer: above it the flag is invisible,
+  // and a stale `true` would come back (pane inert and all) on the next rotate.
+  useEffect(() => {
+    const mq = window.matchMedia(`(max-width: ${NARROW_MAX_PX}px)`);
+    const onChange = () => {
+      if (!mq.matches) railDrawer("widened");
+    };
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, [railDrawer]);
+  // While the drawer is open the pane behind the scrim is `inert` — no Tab stops,
+  // no screen-reader walk through what you cannot see — and focus moves into the
+  // drawer; when it shuts, focus goes back to ☰. Run after every commit, not on
+  // `railOpen` alone: a pick remounts the pane (it is keyed by session), and the
+  // ☰ to return to is the new pane's. The drawer is only ever open in the narrow
+  // layout (its button exists nowhere else, and `widened` shuts it).
+  const shellRef = useRef<HTMLDivElement>(null);
+  const railWasOpen = useRef(false);
+  /** Set when ✕ closes a live card with the drawer open: where that card stood,
+   *  so focus can go to its neighbour once the card is gone, not to `<body>`. */
+  const railRefocusAt = useRef<number | null>(null);
+  useEffect(() => {
+    const shell = shellRef.current;
+    if (!shell) return;
+    for (const pane of shell.querySelectorAll(":scope > .pane")) pane.toggleAttribute("inert", railOpen);
+    if (railOpen !== railWasOpen.current) {
+      if (railOpen) {
+        const rail = document.getElementById(RAIL_ID);
+        for (const sel of railFocusOnOpen(peek !== null)) {
+          const el = rail?.querySelector<HTMLElement>(sel);
+          if (el) {
+            el.focus();
+            break;
+          }
+        }
+      } else {
+        // A frame later: Enter on a rail card shuts the drawer on keydown, and
+        // the same keystroke's keypress would land on a ☰ focused this instant
+        // and click it open again.
+        requestAnimationFrame(() => shellRef.current?.querySelector<HTMLElement>(":scope > .pane .rail-toggle")?.focus());
+      }
+    }
+    railWasOpen.current = railOpen;
+    // A closed card has left the drawer and taken focus with it: land on the
+    // card that took its place (or the one above it), else `+ New`.
+    const at = railRefocusAt.current;
+    const active = document.activeElement;
+    const rail = document.getElementById(RAIL_ID);
+    if (at !== null && railOpen && rail && (!active || active === document.body || !rail.contains(active))) {
+      railRefocusAt.current = null;
+      const cards = [...rail.querySelectorAll<HTMLElement>(".rail-item:not(.history)")];
+      const i = railRefocusIndex(at, cards.length);
+      (i >= 0 ? cards[i] : rail.querySelector<HTMLElement>(".rail-new"))?.focus();
+    } else if (!railOpen) {
+      railRefocusAt.current = null;
+    }
+  });
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   // Which workspace this instance serves (X-10) — per instance, fetched once.
   const [instance, setInstance] = useState<InstanceConfig | null>(null);
@@ -1300,9 +1379,15 @@ export function App() {
   // across, which is the whole "it's still recoverable" story told without words.
   const liveConversations = new Set(sessionList.map((s) => s.conversationId).filter((c): c is string => Boolean(c)));
   const pastConversations = history.filter((row) => !liveConversations.has(row.id));
+  // The drawer's button, in whichever pane is up — the narrow layout's only way
+  // back to the rail, so every pane carries it (hidden above the breakpoint).
+  const railButton = (
+    <RailToggle open={railOpen} waiting={railWaitingCount(sessionList, focusedId)} onToggle={() => railDrawer("toggle")} />
+  );
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${railOpen ? " rail-open" : ""}`} ref={shellRef}>
+      {railOpen && <div className="rail-scrim" onClick={() => railDrawer("close")} />}
       <SessionRail
         sessions={sessionList}
         focusedId={focusedId}
@@ -1318,13 +1403,29 @@ export function App() {
         speaking={speakingId !== null}
         onHushSpeech={hushSpeech}
         peekId={peek?.row.id ?? null}
-        onFocus={focus}
-        onNew={() => void newSession()}
-        onClose={(id) => void closeOne(id)}
+        onFocus={(id) => {
+          railDrawer("picked");
+          focus(id);
+        }}
+        onNew={() => {
+          railDrawer("picked");
+          void newSession();
+        }}
+        onClose={(id) => {
+          if (railOpen) {
+            const cards = [...document.querySelectorAll(`#${RAIL_ID} .rail-item:not(.history)`)];
+            const at = cards.findIndex((c) => c.contains(document.activeElement));
+            railRefocusAt.current = at < 0 ? 0 : at;
+          }
+          void closeOne(id);
+        }}
         onWake={(id) => void wakeOne(id)}
         onReopen={(parentId, agentId) => void reopenOne(parentId, agentId)}
         onRename={(id, title) => void rename(id, title)}
-        onPeek={openPeek}
+        onPeek={(row) => {
+          railDrawer("picked");
+          openPeek(row);
+        }}
         onRenameHistory={(id, title) => void renameHistory(id, title)}
         onDeleteHistory={(id) => void deleteHistory(id)}
         onToggleAllDirs={toggleAllDirs}
@@ -1343,6 +1444,7 @@ export function App() {
           onNewThread={() => void newSession()}
           onClose={() => setPeek(null)}
           onOpenLive={() => void openPeekLive()}
+          railButton={railButton}
         />
       ) : focused ? (
         <ChatPane
@@ -1377,9 +1479,11 @@ export function App() {
           onModelState={foldState}
           live={sessionList}
           onOpenAgent={focus}
+          railButton={railButton}
         />
       ) : (
         <div className="pane empty-pane">
+          <div className="empty-pane-rail">{railButton}</div>
           <div className="empty">No session open. Create one to get started.</div>
           <button className="primary" onClick={() => void newSession()}>
             + New session
@@ -1387,6 +1491,25 @@ export function App() {
         </div>
       )}
     </div>
+  );
+}
+
+/** The rail drawer's button (X-05f): ☰ at the head of whichever pane is up,
+ *  shown only in the narrow layout. The number is how many *other* sessions are
+ *  waiting on you (`railWaitingCount`) — with the rail out of sight, its amber
+ *  dots have to be said somewhere. */
+function RailToggle({ open, waiting, onToggle }: { open: boolean; waiting: number; onToggle: () => void }) {
+  return (
+    <button
+      className="rail-toggle"
+      aria-expanded={open}
+      aria-controls={RAIL_ID}
+      aria-label={waiting > 0 ? `sessions — ${waiting} waiting on you` : "sessions"}
+      title="sessions and history"
+      onClick={onToggle}
+    >
+      ☰{waiting > 0 && <span className="rail-toggle-badge">{waiting}</span>}
+    </button>
   );
 }
 
@@ -1630,7 +1753,7 @@ function SessionRail({
     );
   };
   return (
-    <aside className="rail">
+    <aside className="rail" id={RAIL_ID}>
       <div className="rail-head">
         <span className="brand">JLCode</span>
         <span className={`dot ${connected ? "on" : ""}`} title={connected ? "connected" : "connecting…"} />
@@ -1829,6 +1952,10 @@ function HistoryRow({
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => {
+            // The box sits inside a card that switches session on Enter: the
+            // key is the rename's, not the card's (X-05f — in the narrow
+            // drawer that switch would also shut the drawer mid-rename).
+            e.stopPropagation();
             if (e.key === "Enter") commit();
             if (e.key === "Escape") setEditing(false);
           }}
@@ -2038,6 +2165,10 @@ function RailCardHead({
           onChange={(e) => setDraft(e.target.value)}
           onBlur={commit}
           onKeyDown={(e) => {
+            // The box sits inside a card that switches session on Enter: the
+            // key is the rename's, not the card's (X-05f — in the narrow
+            // drawer that switch would also shut the drawer mid-rename).
+            e.stopPropagation();
             if (e.key === "Enter") commit();
             if (e.key === "Escape") setEditing(false);
           }}
@@ -2130,8 +2261,11 @@ function ChatPane({
   onModelState,
   live,
   onOpenAgent,
+  railButton,
 }: {
   slice: SessionSlice;
+  /** The rail drawer's button (X-05f) — shown only in the narrow layout. */
+  railButton?: ReactNode;
   /** Every live session — what an agent card's link resolves against (P9e). */
   live: SessionSlice[];
   /** Open another session in the main pane (an agent card's link). */
@@ -2304,10 +2438,15 @@ function ChatPane({
   // The branch's model config is gone (X-56 Q2): nothing can be sent *or*
   // queued until a model is picked — a queued message would only be held.
   const noModel = slice.modelMissing !== null;
+  // The narrow layout's fold (X-05f): below the breakpoint the instruments sit
+  // behind the ⋯ button and open as rows under the bar. Above it CSS shows them
+  // all and the flag does nothing.
+  const [moreOpen, setMoreOpen] = useState(false);
 
   return (
     <div className="pane">
-      <header className="topbar">
+      <header className={`topbar${moreOpen ? " more-open" : ""}`}>
+        {railButton}
         {slice.agent?.parentSessionId ? <AgentCrumb slice={slice} live={live} onOpen={onOpenAgent} /> : null}
         <ModelChip slice={slice} onState={(state) => onModelState(id, state)} />
         <div className="controls">
@@ -2368,6 +2507,18 @@ function ChatPane({
             </button>
           )}
         </div>
+        {/* Narrow only. It carries the mode, which is folded away with the
+            rest but is the one setting you most need to see at a glance. */}
+        <button
+          className="topbar-more"
+          aria-expanded={moreOpen}
+          aria-label="more controls"
+          title="mode, approval, compaction, context, spend, journal, MCP"
+          onClick={() => setMoreOpen((v) => !v)}
+        >
+          <span className="topbar-more-mode">{slice.mode}</span> {moreOpen ? "▴" : "⋯"}
+        </button>
+        <span className="topbar-break" aria-hidden="true" />
       </header>
 
       <div className="thread" ref={scrollRef} onScroll={onThreadScroll}>
@@ -2693,7 +2844,11 @@ function ModelChip({ slice, onState }: { slice: SessionSlice; onState: (state: S
         onClick={() => setOpen((v) => !v)}
       >
         {missing && <span className="model-chip-warn">⚠ </span>}
-        {fitModelLabel(model) || "session"}
+        {/* Two front-elided labels, one shown per layout (X-05f): a phone's bar
+            has room for about half the desktop budget, and a CSS cut would be
+            a tail cut — the defect D-71 exists to prevent. */}
+        <span className="model-chip-full">{fitModelLabel(model) || "session"}</span>
+        <span className="model-chip-short">{fitModelLabel(model, MODEL_CHIP_SHORT_CHARS) || "session"}</span>
         <span className="model-chip-caret"> ▾</span>
       </button>
       {pending && (
@@ -3006,8 +3161,10 @@ function PeekPane({
   onNewThread,
   onClose,
   onOpenLive,
+  railButton,
 }: {
   onOpenLive: () => void;
+  railButton?: ReactNode;
   peek: PeekState;
   homeDir?: string;
   speakingId: string | null;
@@ -3049,6 +3206,7 @@ function PeekPane({
   return (
     <div className="pane peek">
       <header className="topbar">
+        {railButton}
         <span className="peek-badge" title="read-only — nothing is running">
           history
         </span>
@@ -3322,8 +3480,10 @@ function StopControl({
         disabled={!active}
         onClick={() => onStop("hard")}
         title={processes ? "stop everything now — background processes keep running" : "stop everything now"}
+        aria-label="Stop"
       >
-        ◼ Stop
+        {/* The word folds away on a phone's bar (X-05f); the ◼ in danger red stays. */}
+        ◼<span className="stop-word"> Stop</span>
       </button>
       <button className="stop caret" disabled={!caret} onClick={() => setMenu((m) => !m)} aria-label="stop options">
         ▾

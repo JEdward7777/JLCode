@@ -3307,3 +3307,476 @@ pre.arg-val {
 .mm-keylink {
   font-size: 12px;
 }
+
+/* ------------------------------------------------------------------------------
+   H-48: a long unbroken word (a 400-character token, a long JSON `wait:`, a URL)
+   wraps inside its bubble instead of widening the transcript into a sideways
+   scroll. `anywhere` rather than `break-word` because it also lowers the
+   bubble's min-content width, which is what the flex row sizes it by. Code
+   blocks keep `white-space: pre` and scroll within themselves (`.markdown pre`).
+   ------------------------------------------------------------------------------ */
+.bubble {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* …which needs the user bubble's 85% measured against something definite. The
+   bubble sits in `.msg-inner`, a shrink-to-fit column, so its percentage was
+   cyclic and resolved against the text's own width: harmless while a word could
+   not break (it overhung its padding a little), but with `anywhere` a short
+   message like "todo:" wrapped as "tod / o:". The cap moves to `.msg-inner`,
+   whose percentage is of the full-width row. */
+.msg.user .msg-inner {
+  max-width: 85%;
+  min-width: 0;
+}
+.msg.user .bubble {
+  max-width: 100%;
+}
+/* `anywhere` is inherited, and in a table it lowers each cell's min-content
+   width — so a table that fits would split `another_long_identifier_value`
+   mid-word to fit narrower still. Tables opt out and, like code blocks, scroll
+   within themselves when they genuinely don't fit. */
+.markdown table {
+  display: block;
+  /* Sized to its content again (a block would take the bubble's width), and
+     never past the bubble: past that it scrolls. */
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-wrap: normal;
+}
+/* An ask option is someone else's text and can be one long token: it wraps in
+   its pill (and, answered, in its record) instead of widening the transcript. */
+.opt {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+/* ------------------------------------------------------------------------------
+   The narrow layout (X-05f, D-128) — a phone, at the root, under a prefix or in
+   the fleet's sandboxed frame; all three are the same page. The breakpoint is
+   `NARROW_MAX_PX` in `web/src/narrow.ts` (a test holds the two together).
+   Nothing above it changes: the pieces the narrow layout adds are hidden here,
+   and every other rule below sits inside the media query.
+   ------------------------------------------------------------------------------ */
+.rail-toggle,
+.rail-scrim,
+.topbar-more,
+.topbar-break,
+.model-chip-short,
+.empty-pane-rail {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  /* The phone's toolbar comes and goes; `dvh` is the height actually visible. */
+  .app-shell,
+  .pane {
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  /* The rail becomes a drawer over the pane. `visibility` (not just the
+     transform) keeps its controls out of the tab order while it is shut. */
+  .rail {
+    position: fixed;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: 40;
+    width: min(320px, 86vw);
+    transform: translateX(-100%);
+    visibility: hidden;
+    transition: transform 0.18s ease, visibility 0s linear 0.18s;
+  }
+  .app-shell.rail-open .rail {
+    transform: none;
+    visibility: visible;
+    transition: transform 0.18s ease;
+    box-shadow: 12px 0 32px rgba(0, 0, 0, 0.5);
+  }
+  .app-shell.rail-open .rail-scrim {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 39;
+    background: rgba(0, 0, 0, 0.45);
+  }
+  /* The drag handle is mouse-only, so the cap it set is dropped too: in the
+     drawer LIVE and HISTORY share the height by content, and no live card is
+     clipped behind a desktop drag. (`!important` beats the cap's inline style.) */
+  .rail-divider {
+    display: none;
+  }
+  .rail-section:not(.collapsed) {
+    max-height: none !important;
+    flex: 1 1 auto !important;
+    /* …and neither starves the other: a long LIVE list still leaves a
+       history row (head + one card) on screen, each scrolling on its own. */
+    min-height: 132px;
+  }
+  .rail-new,
+  .rail-section-head {
+    min-height: 44px;
+  }
+  /* No hover on a touch screen: the ✎ and ✕ are always there, and big enough. */
+  .rail-close,
+  .rail-icon {
+    opacity: 1;
+    min-width: 36px;
+    min-height: 36px;
+    font-size: 15px;
+  }
+  .rail-confirm-actions button {
+    min-height: 40px;
+  }
+  .rail-history-foot,
+  .rail-notify label {
+    min-height: 40px;
+  }
+  .rail-history-foot .icon {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .rail-toggle {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--text);
+    font: inherit;
+    font-size: 18px;
+    cursor: pointer;
+  }
+  .rail-toggle-badge {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: #e0b44a;
+    color: #1a1407;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 18px;
+  }
+  .empty-pane-rail {
+    display: block;
+    position: absolute;
+    top: 8px;
+    left: 8px;
+  }
+
+  /* The topbar: one row of [☰] [model] … [Stop] [mode ⋯]. Every other
+     instrument folds behind ⋯ and, when opened, wraps onto rows under the bar —
+     in the flow, so it pushes the transcript down rather than covering it.
+     `.controls` dissolves (`display: contents`) so its children can be ordered
+     in the bar's own flex line. */
+  .pane .topbar {
+    position: relative;
+    padding: 6px 8px;
+    gap: 6px;
+    row-gap: 6px;
+    flex-wrap: wrap;
+  }
+  .pane:not(.peek) .topbar .controls {
+    display: contents;
+  }
+  .pane:not(.peek) .topbar .controls > * {
+    order: 4;
+  }
+  .pane:not(.peek) .topbar:not(.more-open) .controls > :not(.stop-wrap):not(.drawer):not(.drawer-scrim) {
+    display: none;
+  }
+  .pane:not(.peek) .topbar .controls > .stop-wrap {
+    order: 1;
+    margin-left: auto;
+  }
+  .topbar-more {
+    order: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    min-height: 44px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--panel);
+    color: var(--muted);
+    font: inherit;
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .topbar-more[aria-expanded="true"] {
+    border-color: var(--accent);
+    color: var(--text);
+  }
+  .topbar-more-mode {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .topbar.more-open .topbar-break {
+    display: block;
+    order: 3;
+    flex-basis: 100%;
+    height: 0;
+  }
+  /* A history peek: no ⋯ — it has two buttons and they fit; the folder is
+     already the history row you tapped. */
+  .peek-dir {
+    display: none;
+  }
+  .peek .topbar .pane-model {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  /* The model chip: the short front-elided label, and allowed to shrink as a
+     backstop. The picker anchors to the bar (the chip's wrapper lets go of
+     `position`) and spans the screen. */
+  .model-chip-full {
+    display: none;
+  }
+  .model-chip-short {
+    display: inline;
+  }
+  /* The chip takes what the bar has left (basis 0), so a long label never
+     pushes Stop onto a second row; `fitModelLabel`'s short budget means the
+     CSS ellipsis is only ever a backstop. */
+  .model-chip-wrap {
+    position: static;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  button.model-chip {
+    flex: 0 1 auto;
+    max-width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+    min-height: 44px;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  /* A pending model pick, as a dot beside the chip; the words are its title. */
+  .model-pending {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    font-size: 0;
+    overflow: hidden;
+  }
+  /* A sub-agent's crumb shares the row with the chip — both on basis 0, so
+     neither can wrap the bar; they split what the controls leave. */
+  .agent-crumb {
+    flex: 1 1 0;
+    overflow: hidden;
+  }
+  .agent-crumb .agent-link {
+    max-width: 6em;
+  }
+  .agent-crumb-here {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .model-picker.popover {
+    top: 100%;
+    left: 8px;
+    right: 8px;
+    width: auto;
+    max-height: 75dvh;
+  }
+  .mp-row {
+    min-height: 44px;
+  }
+  .spend-wrap {
+    position: static;
+  }
+  .spend-pop {
+    top: 100%;
+    left: 8px;
+    right: 8px;
+    width: auto;
+  }
+  .stop-word {
+    display: none;
+  }
+  .stop {
+    min-width: 44px;
+  }
+  .stop-menu {
+    top: calc(100% + 4px);
+    width: min(260px, calc(100vw - 16px));
+  }
+  .stop-menu button {
+    min-height: 44px;
+  }
+  .pane .topbar .ghost,
+  .pane .topbar .policy,
+  .ctx,
+  .spend,
+  .stop,
+  .seg button {
+    min-height: 44px;
+  }
+  .seg button {
+    min-width: 52px;
+  }
+
+  /* The transcript: a little more of the width for text. */
+  .thread {
+    padding: 12px 10px;
+  }
+  .bubble,
+  .msg.user .msg-inner {
+    max-width: 92%;
+  }
+  .msg.user .bubble {
+    max-width: 100%;
+  }
+  .msg-tools {
+    opacity: 0.6;
+  }
+  .icon,
+  .arrow {
+    min-width: 32px;
+    min-height: 32px;
+  }
+  .tool-head {
+    min-height: 40px;
+    align-items: center;
+  }
+  .tool-size {
+    display: none;
+  }
+  .jump-latest {
+    min-height: 44px;
+  }
+
+  /* Cards: approval, ask_user and the rest. */
+  .actions button,
+  .opt,
+  .todo-actions button,
+  .todo-bar .ghost,
+  .todo-toggle,
+  .edit-actions button,
+  .queued {
+    min-height: 44px;
+  }
+  .queued {
+    max-width: 100%;
+  }
+  /* Padding, not flex: a flex summary stops being a list-item and loses its ▸. */
+  .card details summary,
+  .mm-advanced summary {
+    padding: 12px 0;
+  }
+  input[type="checkbox"],
+  input[type="radio"] {
+    width: 20px;
+    height: 20px;
+  }
+
+  /* Inputs at 16px: below that, iOS Safari zooms the page on focus and leaves
+     it zoomed. */
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea,
+  .composer textarea,
+  .field input,
+  .raw,
+  .ask .free,
+  .policy,
+  .todo-item.editing .todo-text,
+  .spend-pop input,
+  .msg.user .edit textarea,
+  .mm-field input[type="text"],
+  .mm-field input[type="password"],
+  .mm-key input[type="password"],
+  .mm-field select,
+  .mm-field textarea,
+  .mm-field .mono,
+  .mm-radio select,
+  .mm-inline select {
+    font-size: 16px;
+  }
+  .field input,
+  .ask .free,
+  .mm-field input[type="text"],
+  .mm-field input[type="password"],
+  .mm-key input[type="password"],
+  .mm-field select {
+    min-height: 44px;
+  }
+
+  .composer {
+    padding: 8px 10px;
+  }
+  .composer button {
+    min-width: 64px;
+    min-height: 44px;
+  }
+
+  /* The model manager: the whole screen, its list stacked over the editor. */
+  .mm-dialog {
+    width: 100vw;
+    height: 100dvh;
+    border: 0;
+    border-radius: 0;
+  }
+  .mm-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .mm-list {
+    flex: 0 0 auto;
+    max-height: 30dvh;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+  }
+  .mm-editor {
+    flex: 1;
+    min-height: 0;
+  }
+  .mm-close,
+  .mm-actions button,
+  .mm-footer button,
+  .mm-new,
+  .mm-row {
+    min-height: 44px;
+  }
+  .mm-close {
+    min-width: 44px;
+  }
+  /* The ⓘ stays drawn small; its hit area grows around it. */
+  .mm-info {
+    width: 36px;
+    height: 36px;
+    background-clip: content-box;
+    border-width: 10px;
+    border-color: transparent;
+    box-shadow: inset 0 0 0 1px var(--muted);
+  }
+
+  /* The side drawers (journal, MCP) take the width. */
+  .drawer {
+    width: 100vw;
+  }
+  .drawer-head .ghost {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}

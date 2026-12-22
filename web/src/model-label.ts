@@ -26,6 +26,12 @@
  *  same number in `ch`; the two must agree or CSS becomes the truncator again. */
 export const MODEL_CHIP_CHARS = 28;
 
+/** The same budget on a phone's bar (X-05f, D-128): the chip shares one line
+ *  with the rail button, Stop and the ⋯ menu at 360 px. The same front-first
+ *  elision applies — the vendor goes, then the middle — so `:online` survives;
+ *  the full id is still the chip's hover title and the picker's heading. */
+export const MODEL_CHIP_SHORT_CHARS = 16;
+
 /** Elide from the middle, keeping more of the tail than the head. `0.6` is not
  *  load-bearing — it just means a forced middle cut still shows `:online` rather
  *  than half of it. */

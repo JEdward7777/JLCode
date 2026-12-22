@@ -21,6 +21,7 @@ node harness/peek/peek.mjs up --ctx 4000 --buffer 1000 --trigger suggest
 node harness/peek/peek.mjs chat "Give me a short overview."    # prints the state frame
 node harness/peek/peek.mjs shot x24-meter                      # → harness/visual/x24-meter.png
 node harness/peek/peek.mjs shot x24-crop --crop topbar         # named crop, for chip-sized detail
+node harness/peek/peek.mjs shot x05f-phone --viewport 390x844  # a phone: < 700 px wide is emulated as mobile + touch (X-05f)
 node harness/peek/peek.mjs click ".tool-head" --shot x23-open  # a real mouse, then the shot
 node harness/peek/peek.mjs new                                 # a fresh session (empty states)
 node harness/peek/peek.mjs state                               # just the state frame
@@ -2355,3 +2356,94 @@ Safari.
 **Seen, not this slice's:** inside a 390 px phone frame, JLCode's own page keeps its desktop layout. The rail takes
 half the width and the topbar wraps (`x05d-phone-instance.png`). D-122 (i) has JLCode's page gain nothing for the
 proxy, so this is flagged as a candidate backlog item.
+
+## X-05f — JLCode on a phone, at the root, under a prefix and in the fleet frame · 2026-12-22 · ✅ looked good (two fixes caught by looking)
+
+**Setup:**
+- **Root and prefix:** `peek up` (then `up --prefix /x/y/`) on 7831/9441 under the fake LLM, seeded over the API with
+  four threads: one with a 400-character unbroken word, a `wait:` with a long JSON path, a fenced code block and a
+  three-item todo list; one paused on `run:` for approval; one on `form:` (the four-question ask); one closed into
+  HISTORY.
+- **Driver:** Playwright 1.65's Chromium (the npx cache), at **390×844** and **360×740** emulated as a phone (touch,
+  `isMobile`) and **1280×800** desktop. The walk measured, at each step, `documentElement.scrollWidth` vs the window
+  and `.thread`'s scroll vs client width, listed every control under 40 px tall and every text input under 16 px.
+  `peek` itself gained `--viewport WxH` for the same look (below 700 px wide it emulates mobile + touch); its
+  `click ".rail-toggle" ".rail-item.history" --viewport 360x740` walked the drawer under the prefix.
+- **Fleet:** `wrangler dev` on 8804 in local mode (`DEV_SIGNIN=1`, `ALLOWED_GITHUB_IDS=1001`, `XDG_CONFIG_HOME` and
+  `WRANGLER_LOG_PATH` in a temp dir, `WRANGLER_SEND_METRICS=false`, `CLOUDFLARE_CF_FETCH_ENABLED=false`). The machine
+  paired over HTTP as the CLI does, as hostname `devbox`, its token written into a temp config's `fleet` block; a real
+  `serve --fleet --name "devbox · project"` under the fake LLM. Signed in through `/auth/dev`, the fleet page's phone
+  list → the instance, then JLCode driven *inside* the sandboxed frame at 390 and 360. The temp dir (state, token,
+  logs) was removed after; `~/.config/.wrangler` gained nothing from this run (a concurrent `wrangler deploy` from
+  another session did write there — see the X-05f report).
+
+Kept screenshots:
+- `x05f-before-phone.png`: before, at 390 at the root — the X-05d finding without the fleet: the rail takes half the
+  width, the topbar stacks into seven rows, the transcript gets 176 px and scrolls sideways (3581 px).
+- `x05f-phone-transcript.png`: after, 390, under `/x/y/`. One topbar row: ☰ (with the count of other sessions
+  waiting on you), the model chip, Stop (◼ only), and `code ⋯`. A 220-character token wraps inside its bubble; a
+  markdown table keeps its cells whole and scrolls within itself; a long URL wraps. `.thread` 390/390.
+- `x05f-phone-menu.png`: ⋯ opened: journal, mcp, the context meter, spend, the mode switch, approval and compaction
+  fold out as rows under the bar, in the flow (the transcript moves down, nothing is covered). All ≥ 44 px.
+- `x05f-phone-360-drawer.png`: the rail as a drawer at 360, over a dimmed pane: LIVE (all three cards — the
+  desktop divider's cap is dropped in the drawer), HISTORY, the folder toggle and NOTIFICATIONS, ✎/✕ always visible
+  (no hover on touch). Tapping a card switched sessions and shut the drawer;
+  tapping HISTORY opened the peek and shut it; the scrim and Escape shut it too.
+- `x05f-phone-model-manager.png`: the model manager full-screen, its list stacked over the editor, fields 16 px and
+  44 px tall, Revert/Save at the foot.
+- `x05f-fleet-instance.png`: through the fleet at 390 — the fleet page's back + dropdown on top, JLCode's own narrow
+  layout under it, inside the sandbox (`self.origin` `"null"`): one-line bar, a 300-character word wrapped, a code
+  block scrolling in place. 0 sideways scroll in the frame.
+- `x05f-fleet-360-approval.png`: through the fleet at 360 — the approval session, reached from the framed drawer;
+  Approve/Deny full-size. A chat typed into the framed composer streamed back.
+- `x05f-desktop.png`: desktop 1280×800, no regression: rail, the one-row topbar and the cards as before.
+
+Also checked, without a kept screenshot:
+- **Every surface at 390 and 360, root and `/x/y/`:** transcript, todo panel open, a chat streaming, model picker
+  (spans the screen under the bar, 8 px margins), model manager, topbar menu, approval, ask form, the drawer, a
+  history peek — **no sideways scroll anywhere** and **every text input at 16 px**. `peek state`: 0 escapes under the
+  prefix.
+- **The empty pane** (every session closed): the ☰ sits top-left, so the rail is still reachable.
+- **Desktop no-regression, pixel-diffed** against the same seed on the untouched build: the topbar's rows are
+  identical in every shot, and side by side the rail and cards match (the history row's clock differs). The transcript differs where intended: H-48's 400-character word now wraps (`.thread` 900/900, was
+  3581/900). One visible desktop change rode along, deliberately (D-128): a short user message no longer wraps one
+  word early (`run: echo hello from a phone` was two lines in an 85%-wide row; the bubble's 85% was cyclic).
+
+**Fixed by looking:**
+1. The H-48 rule first wrapped `todo:` as `tod / o:` on desktop: the user bubble's `max-width: 85%` resolved against
+   its own shrink-to-fit column. The cap moved to `.msg-inner`, whose 85% is of the full-width row.
+2. At 360 the bar first wrapped (☰ + chip + `◼ Stop ▾` + `code ⋯` = 362 px): Stop folds to ◼ on a phone and the chip
+   takes what is left (basis 0, a 16-character front-elided label).
+
+**R1 (review) — fixed and re-peeked:**
+- **Tables split mid-word** (desktop too): `anywhere` was inherited by table cells. `.markdown table` is now a
+  block that scrolls within itself with `overflow-wrap: normal`. Checked against HEAD's stylesheet swapped into the
+  same page: a table that fits renders cell for cell the same at 1280 and 390 (`somewhatlongcellvalue`,
+  `another_long_identifier_value` whole); at 360 a wide one scrolls inside its bubble (2173/285) and `.thread` stays
+  360/360.
+- **Ask options widened the transcript** (`BUTTON.opt` 1760 px at 360): `.opt` now wraps in its pill, live and
+  answered. A sweep at 360 (root and `/x/y/`) measured `.thread` with every tool block and `<details>` opened:
+  table, long URL, long inline code, `todo_write` + the todo panel with a 220-character item, a `read_file` error on
+  a 240-character path, a long `wait:`, the spend popover (8…352), `write_file`/`apply_edits`/`run_command`
+  approvals on long paths and tokens, the ask card and its answered record — **all 360/360**. 390 and 1280 too.
+- **Drawer keyboard and a11y**, walked with the keyboard at 390, root and `/x/y/`: ☰ carries `aria-controls` →
+  `#session-rail` and `aria-expanded`; Enter opens it and focus lands on the focused session's card; the pane is
+  `inert` (25 Tabs never left the drawer); Escape shuts it and focus returns to ☰; Escape in the rename box cancels
+  the rename and the drawer stays; Enter on another card switches, shuts, and focus lands on the *new* pane's ☰
+  (deferred a frame — the first try reopened the drawer, because the same Enter's keypress clicked the freshly
+  focused ☰); a scrim tap shuts it; widening to 1000 px with it open shuts it and lifts `inert`, and narrowing
+  again leaves it shut. The fleet walk re-ran green in the sandboxed frame.
+- **Nits taken:** in the drawer, LIVE and HISTORY share the height (no desktop cap; each at least one row); a
+  sub-agent's crumb shares the row with the chip at 360 (one row, 57 px, both ellipsized); a pending model pick is
+  an 8 px dot beside the chip, its words the title (CSS checked with the element injected — no second model config
+  to pose a real pending pick); the journal drawer's ↻/✕ and the manager's ⓘ hit areas are 44 and 36 px.
+
+**R2 nits, re-peeked at 390:** Enter in the rail's rename box commits it with no session switch and the drawer
+open; ✕ on a live card with the drawer open hands focus to the neighbouring card (6 → 5 cards); with a history peek
+up, opening the drawer focuses that history row. The table rule gained `width: max-content`: a fitting table is
+still cell-for-cell HEAD's at 1280 and 390, and a wide one scrolls in place (2173/710 at 1280, 2173/285 at 360).
+
+**Not peeked:** Safari/iOS (no WebKit build here) — the 16 px inputs are for its focus zoom, which only it does, so
+that is asserted, not seen. A real phone's on-screen keyboard over the composer. Firefox at a phone width.
+Emoji glyphs in the per-message tools render as boxes in this headless Chromium (no emoji font) — pre-existing, not
+the layout.

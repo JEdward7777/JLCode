@@ -24,6 +24,15 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-22 (X-05f ✅ — JLCode looks right on a phone; the X-05 ratchet run is complete).** **Next free ids: D-129, X-72, H-52.**
+>
+> X-05f (D-128; R1 FIX → R2 CLEAN): JLCode's own page has a narrow layout at ≤ 640 px — the same at the root, under
+> a prefix and in the fleet's sandboxed frame — with the rail as a drawer behind ☰, a one-row topbar folding the rest
+> behind ⋯, 44 px targets, 16 px inputs, and H-48 fixed; desktop is unchanged but for short user messages no longer
+> wrapping early. Green: root **1920**, `npm run test:proxy` **140**; **Safari unverified**. The proxy is **deployed
+> by Joshua** at `https://jlcode-fleet.hootowl7777-cloud.workers.dev` (secrets set; sign-in and machine pairing in
+> progress with Joshua). Remaining: X-05e (notifications from the proxy), X-70 (agent adapters), H-50, H-51.
+
 > **Resume block — 2026-12-22 (X-05d ✅ — the fleet page; ratchet, X-05f next).** **Next free ids: D-128, X-72, H-51.**
 >
 > X-05d (D-127; R1 FIX — clicks lost to rebuilds → R2 CLEAN): the fleet page works end to end. It has tabs with
@@ -3261,7 +3270,7 @@ instance `kind` (iframe only, for now — X-70). Peek against `wrangler dev` wit
 (settled design §11), including offline → online recovery of `/events` with no remount by the fleet page and
 Firefox/Safari where available (Chromium pre-verified in X-05·0 R3); VISUAL-LOG entry.
 
-### X-05f — JLCode looks right on a phone, proxied or not (main app, Tier-0 + peek) — **X-71**
+### X-05f — JLCode looks right on a phone, proxied or not (main app, Tier-0 + peek) — **X-71** ✅ (2026-12-22, D-128 — R1 FIX → R2 CLEAN; root 1920 + proxy 140; peeked 360/390/1280, root + prefix + fleet frame, VISUAL-LOG)
 Added by Joshua 2026-12-22, in the run after X-05d (the run's stop point moves to X-05f pushed): *"I would indeed
 like JLCode to look correct on a phone regardless if it is viewed through a proxy or not."* Found by the X-05d peek:
 inside a 390 px frame JLCode keeps its desktop layout — the session rail takes half the width and the topbar wraps.
@@ -3280,9 +3289,10 @@ view (SPEC §19).
 
 ## Hardening / known issues (discovered defects — separate from the phase plan)
 
+- **H-51 — the empty pane's "+ New session" sits on the bottom edge.** Found 2026-12-22 by the X-05f implementer; **OPEN, pre-existing, low** (desktop too, not phone-specific). With every session closed, `.empty { margin: auto }` inside the column-flex `.empty-pane` takes all the free space, so the message is centred and the button is pushed to the foot of the pane instead of sitting under it. Fix: drop the auto margin there (the pane already centres with `justify-content`), or wrap the two in one centred group.
 - **H-50 — `npm install` reports audit vulnerabilities and an esbuild install-scripts warning.** Found 2026-12-22 by the X-05b implementer while adding `ws`; **OPEN, pre-existing, low; not investigated.** `npm install` prints "21 vulnerabilities (2 low, 9 moderate, 7 high, 3 critical)" and "esbuild@0.28.1 (postinstall) … not yet covered by allowScripts". Fix: run `npm audit` to see which are runtime deps reachable from `dist` (most are likely dev-only), bump or override those; approve esbuild's install script (`npm install-scripts approve esbuild`) or confirm the build doesn't need it.
 - **H-49 — a pre-send compaction shows the "looks hung" banner, and its Retry errors.** Found 2026-12-18 by the X-69c R3 review; **OPEN, pre-existing, low.** A compaction at the start of a turn runs with `working` true and no tool round, so after 20 s the banner offers Retry, which throws "No model request is in flight" (`streaming` is false during compaction). Mid-turn compaction no longer shows it since D-121. Fix: carry a "compacting" flag to the slice (or emit a status) and suppress the banner while it is set, or make the banner's Retry a no-op with a clearer message.
-- **H-48 — a long unbroken user message scrolls the transcript sideways.** Found 2026-12-18 by the X-69c implementer, confirmed by R1; **OPEN, pre-existing, cosmetic.** `"x".repeat(400)` (or a long JSON `wait:` message) gives `.thread` a horizontal scrollbar (scroll width 3204 vs 900). Fix: `overflow-wrap: anywhere` on the message bubble text.
+- **H-48 — a long unbroken user message scrolls the transcript sideways.** Found 2026-12-18 by the X-69c implementer, confirmed by R1; **✅ FIXED 2026-12-22 by X-05f (D-128)** — `.bubble { overflow-wrap: anywhere }`, the user bubble's 85% cap moved to `.msg-inner`, tables and code blocks scroll in place. Was: pre-existing, cosmetic. `"x".repeat(400)` (or a long JSON `wait:` message) gives `.thread` a horizontal scrollbar (scroll width 3204 vs 900). Fix: `overflow-wrap: anywhere` on the message bubble text.
 - **H-47 — a small followed log is refused while its writer is mid-character.** Found 2026-12-18 by the X-69b R5 review. **OPEN, low.** On a file of 8 KB or less whose last bytes are a cut UTF-8 character, `classifyFile` (whole file = sample, so no trim) refuses a plain read — including a windowed read at the offset a wait just offered ("a.log is not UTF-8 text, 9 B") — until the character is complete. Waits are unaffected. Fix: for a followed file, classify with the cut tail trimmed (the plain read's held-back note then covers it), or skip the classification and use the wait's text check.
 - **H-46 — a line wider than the char cap gives a cursor that never moves.** Found 2026-12-18 by the X-69b R3/R5 reviews; **OPEN, pre-existing.** A plain windowed read whose first line alone exceeds the char cap returns `"[lines 1-0 of N — continue with offset 1]"`, so following the cursor loops forever. Followed reads and waits already clip such a line and move on. Fix: show the line clipped (with the excerpt wording waits use) and offer the next offset.
 - **H-45 — symlink check-then-read race on file reads.** Found 2026-12-17 by the X-69b R1 review; **OPEN, pre-existing.** The fence resolves and checks a path, then the read opens it again by name; a symlink swapped in between reads outside the workspace. Applies to plain reads and waits. Fix: open once after the fence check and verify the fd with `fstat` against the checked identity (dev+ino), then read through that fd.

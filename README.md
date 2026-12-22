@@ -126,7 +126,9 @@ server that hosts a pre-built React client and streams the conversation to it:
 
 Because the transport is plain HTTP, *where the UI runs is your choice*: the
 same machine, another machine on the LAN, or your phone through a reverse proxy.
-The agent, the sandbox fence, and your files stay put.
+The agent, the sandbox fence, and your files stay put. On a phone-width screen the
+page lays itself out for touch: the session rail becomes a drawer behind ☰, and the
+top bar's secondary controls fold behind ⋯.
 
 What the browser gives you: streaming markdown chat with a reasoning
 disclosure, a left rail of concurrent sessions, live Ask/Plan/Code + approval

@@ -19,6 +19,7 @@
  *   node harness/peek/peek.mjs up --prefix /x/y/  # mounted under a path prefix (X-05a), below
  *   node harness/peek/peek.mjs chat "hello there"
  *   node harness/peek/peek.mjs shot x24-normal --crop topbar
+ *   node harness/peek/peek.mjs shot x05f-phone --viewport 390x844   # a phone (X-05f)
  *   node harness/peek/peek.mjs click ".tool-head" --shot x23-expanded
  *   node harness/peek/peek.mjs state
  *   node harness/peek/peek.mjs down
@@ -130,6 +131,18 @@ const CROPS = {
 };
 
 const VIEWPORT = { width: 1400, height: 900, scale: 2 };
+
+/** `--viewport WxH` (X-05f): a phone, or any other size, instead of the default
+ *  desktop window. Under 700 CSS px wide it is emulated as a mobile touch
+ *  device too, so `hover: none` and touch targets behave as on a phone. Named
+ *  crops are measured against the default viewport, so they refuse a custom one. */
+function viewportOf(flags) {
+  if (!flags.viewport || flags.viewport === true) return { ...VIEWPORT, mobile: false, custom: false };
+  const m = /^(\d+)x(\d+)$/.exec(String(flags.viewport));
+  if (!m) throw new Error(`--viewport wants WxH, e.g. --viewport 390x844 (got ${flags.viewport})`);
+  const width = Number(m[1]);
+  return { width, height: Number(m[2]), scale: VIEWPORT.scale, mobile: width < 700, custom: true };
+}
 
 // --------------------------------------------------------------------------
 
@@ -565,12 +578,14 @@ async function openPage(flags) {
     console.log(`peek: on YOUR tab — ${page.target.title} (${page.target.url})`);
   } else {
     const url = flags.url ?? `${pageBase(state)}${session ? `?session=${session}` : ""}`;
+    const vp = viewportOf(flags);
     await page.send("Emulation.setDeviceMetricsOverride", {
-      width: VIEWPORT.width,
-      height: VIEWPORT.height,
-      deviceScaleFactor: VIEWPORT.scale,
-      mobile: false,
+      width: vp.width,
+      height: vp.height,
+      deviceScaleFactor: vp.scale,
+      mobile: vp.mobile,
     });
+    if (vp.mobile) await page.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: 5 });
     await page.send("Page.navigate", { url });
   }
   await sleep(Number(flags.wait ?? (flags.attach ? 250 : 2500))); // SSE connect + first render
@@ -598,6 +613,9 @@ async function capture(send, name, flags) {
         // Named crops are measured against our own 2x viewport, so they mean
         // nothing in someone else's window — there, a crop must be explicit
         // CSS pixels.
+        if (CROPS[flags.crop] && viewportOf(flags).custom) {
+          throw new Error(`--viewport: the named crop "${flags.crop}" is measured against peek's default viewport. Give x,y,w,h instead.`);
+        }
         if (flags.attach && CROPS[flags.crop]) {
           throw new Error(`--attach: the named crop "${flags.crop}" is measured against peek's own viewport. Give x,y,w,h instead.`);
         }
