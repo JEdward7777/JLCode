@@ -374,14 +374,14 @@ describe("GitHub OAuth (§3), mocked", () => {
     expect((await get(`/auth/github/callback?code=c&state=${state}`, oauth)).status).toBe(502);
   });
 
-  it("retries a 429 from GitHub's token endpoint with its own User-Agent, then signs in", async () => {
+  it("retries a 5xx from GitHub's token endpoint with its own User-Agent, then signs in", async () => {
     let calls = 0;
     const agents: string[] = [];
     network.use(
       http.post("https://github.com/login/oauth/access_token", ({ request }) => {
         calls++;
         agents.push(request.headers.get("user-agent") ?? "");
-        if (calls === 1) return new HttpResponse(null, { status: 429, headers: { "retry-after": "0" } });
+        if (calls === 1) return new HttpResponse(null, { status: 503, headers: { "retry-after": "0" } });
         return HttpResponse.json({ access_token: "gho_test", token_type: "bearer", scope: "" });
       }),
       http.get("https://api.github.com/user", () => HttpResponse.json({ id: 1001, login: "octo" })),
@@ -393,16 +393,16 @@ describe("GitHub OAuth (§3), mocked", () => {
     expect(agents.every((a) => a.startsWith("jlcode-fleet-proxy"))).toBe(true);
   });
 
-  it("gives up after repeated 429s with a 502 page that offers a fresh sign-in", async () => {
+  it("does not retry a 429: one call, a 503 page saying to wait, and a fresh sign-in link", async () => {
     let calls = 0;
-    network.use(http.post("https://github.com/login/oauth/access_token", () => { calls++; return new HttpResponse(null, { status: 429, headers: { "retry-after": "0" } }); }));
+    network.use(http.post("https://github.com/login/oauth/access_token", () => { calls++; return new HttpResponse("slow down", { status: 429, headers: { "retry-after": "60" } }); }));
     const { oauth, state } = await start("/?i=abc");
     const res = await get(`/auth/github/callback?code=c&state=${state}`, oauth, { accept: "text/html" });
-    expect(res.status).toBe(502);
-    expect(calls).toBe(3);
+    expect(res.status).toBe(503);
+    expect(calls).toBe(1);
     const html = await res.text();
+    expect(html).toContain("GitHub is limiting sign-ins");
     expect(html).toContain(`href="/auth/github?next=%2F%3Fi%3Dabc"`);
-    expect(html).toContain("Try signing in again");
   });
 
   it("answers 503 while the OAuth app is not configured", async () => {
