@@ -24,13 +24,16 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
-> **Resume block — 2026-12-20 (X-05 designed — the Cloudflare fleet proxy; nothing built).** **Next free ids: D-123, X-70, H-50.**
+> **Resume block — 2026-12-21 (X-05·0 ✅ — the fleet proxy's settled design; ratchet, X-05a next).** **Next free ids: D-124, X-71, H-50.**
 >
-> Designed with Joshua in two question rounds and recorded as **D-122**, SPEC §18 (rewritten) and the ROADMAP section
-> "X-05". JLCode dials out over a WebSocket to a Durable Object per person; people sign in with GitHub OAuth; machines
-> pair once (`jlcode fleet pair <url>`) and connect with `serve --fleet`; the fleet page frames each instance's own
-> page in an iframe; the proxy stores no conversations and must fit the Workers Free plan. **Next: X-05a** (JLCode
-> serves under any path prefix) after **X-05·0** (the plan reviewed into a settled design). Run as the ratchet (Joshua), stop point X-05d pushed.
+> X-05·0 (D-123; R1–R8 FIX → R9 CLEAN; docs only): DECISIONS "X-05 — fleet proxy: settled design" turns D-122 into a
+> build plan for X-05a–d. Key calls: JLCode dials out over a WebSocket (custom framing on `ws`) to a `Person` Durable
+> Object per GitHub account; GitHub OAuth, limited by a required `ALLOWED_GITHUB_IDS` (pending Joshua's confirmation);
+> machines pair by a **typed** device code; instance content runs **sandboxed off the proxy origin**, reached by a
+> per-instance pass, never the person's cookie (Joshua's protocol-level fix: a device cannot command other devices);
+> relay response headers pass an allowlist; no response timeout, a liveness alarm instead; the in-flight budget guard
+> is off by default; X-70 (agent adapters) filed. **Next: X-05a** (JLCode serves under any path prefix). Run as the
+> ratchet (Joshua), stop point X-05d pushed.
 
 > **Resume block — 2026-12-18 (X-69 ✅ complete — X-69c, the pane shows an active wait; ratchet run done).** **Next free ids: D-122, X-70, H-50.**
 >
@@ -3131,16 +3134,16 @@ Uncluttered: the status line, not a new panel. Peek in a real browser; VISUAL-LO
 
 ## X-05 — the Cloudflare fleet proxy (designed 2026-12-20, D-122; nothing built)
 
-**Spec:** SPEC §18 and D-122 (a)–(l). **Next free ids at design time:** D-123, X-70, H-50. Slices in order; each
+**Spec:** SPEC §18 and D-122 (a)–(l). **Next free ids at design time:** D-123, X-70, H-50 (X-70 then taken by agent adapters: next D-123, X-71, H-50). Slices in order; each
 leaves something that runs. (a) and (b) are main-app work at the free tiers; (c)–(d) live in `proxy/` and test
-locally against the Workers runtime (Miniflare / `@cloudflare/vitest-pool-workers`, still no network, still free).
+locally against the Workers runtime (Miniflare / `@cloudflare/vitest-plugin`, still no network, still free).
 **Deploying** needs Joshua's Cloudflare account and a GitHub OAuth app he registers — his step, with a written
 checklist from (c).
 
 **Run as the ratchet** (Joshua, 2026-12-20), **slice 0 first: the plan itself.** **Stop point:** X-05d committed
 and pushed; deploying (outward-facing) and X-05e are not in the run. Free tiers only.
 
-### X-05·0 — the plan: a settled design, reviewed until clean (docs only)
+### X-05·0 — the plan: a settled design, reviewed until clean (docs only) ✅ *(2026-12-21 — R1–R8 FIX → R9 CLEAN; docs only; D-123)*
 An implementer turns D-122 + SPEC §18 into **DECISIONS "X-05 — fleet proxy: settled design"**, concrete enough that
 (a)–(d) need no design calls of their own: the inventory of every root-absolute URL/cookie/link in the main app
 (from the code, not memory); the wire protocol between connector and DO (or the library chosen for it, with why);
@@ -3152,32 +3155,66 @@ network or a paid tier. It may sharpen the slice texts below; it must not contra
 Fresh reviewers check it against the code and Cloudflare's docs until a round is CLEAN.
 
 ### X-05a — JLCode serves under any path prefix (main app, Tier-0 + peek)
-Make every URL the web client and server hand out relative or base-aware: `fetch`/`EventSource` in `web/src/api.ts`,
-the Vite `base`, `?c=` links (D-115), minted `file_url` links (D-118), attachment URLs, the auth cookie's `Path`, the
-one-hit sign-in URL. Test by serving through a small prefix-stripping proxy in a Tier-0 test (`/x/y/` → the app) and
-asserting no request escapes the prefix; peek through it in a real browser. Useful on its own: a self-hoster or a
-service rarely gives JLCode its own domain.
+Per DECISIONS "X-05 — fleet proxy: settled design" §1 (the inventory is there, file + symbol): every URL the web
+client and server hand out becomes document-relative — `fetch`/`EventSource` in `web/src/api.ts`, Vite `base: "./"`,
+the favicon, `attachmentUrl`, a `renderMarkdown` hook that makes root-absolute `href`/`src` in agent output relative
+(minted `file_url` links D-118 and old ones alike), the auth guard's one-hit redirect and login page, the cookie with
+no `Path` and the login route at `POST /login`; `/assets/*` misses 404 instead of the SPA fallback; `CSP: sandbox` on
+file and attachment responses; an SSE `: keepalive` comment after 25 s idle on both event streams; the D-115
+`replaceState` wrapped in `try/catch`; the event bus (`openBus`, and `openEvents` where used) **re-opened when
+`readyState === CLOSED`** with backoff (1 s doubling to 30 s, jitter, reset on open) — browsers never retry an
+`EventSource` that got an HTTP error, so an offline instance's `502` would otherwise kill the bus until a manual
+reload (the unused `openEvents` is converted or deleted, never blindly re-opened); `<a download>` stripped by the
+markdown hook. The server never learns its prefix. Tests: a source scan + a prefix-stripping test proxy (`/x/y/` → the app, `/x/y` → redirect)
+that records escapes, which must be zero, plus the bus re-open (backoff unit test; `502` then `200` through the
+proxy); `peek up --prefix /x/y/` for a real-browser look. Useful on its own: a
+self-hoster or a service rarely gives JLCode its own domain.
 
 ### X-05b — instance identity, pairing and the connector (main app, Tier-0 against a fake relay)
-`jlcode fleet pair <url>` (device-code shape; stores url + machine token in the config store), `jlcode fleet unpair`,
-an instance id per (machine, workspace), `serve --fleet` and `--name`. The connector: outbound WebSocket, reconnect
-with backoff, requests answered by `app.fetch` in-process, streamed bodies, cancel on the far side's close, ~50 ms
-event batching, chunking above the message limit, and a pushed status summary (sessions, busy, awaiting input) from
-`manager.subscribe()`. **First:** look for a maintained HTTP-over-WebSocket framing library (D-45) before writing
-one. Build-time calls to make and record: how a relayed request meets a `serve` bound outward with a password; two
-`serve`s of one workspace connected at once.
+Per the settled design §2, §6–§8. The library search is done (custom framing, §2): `src/fleet/protocol.ts` (the
+codec, dependency-free, shared with `proxy/`), `src/fleet/connector.ts` on `ws`, the status summary from
+`manager.subscribe()`, `jlcode fleet pair <url>` / `fleet unpair` / `fleet` (device-code shape; `Config.fleet` in the
+config store, carried by `normalize`), an instance id per (machine, workspace), `serve --fleet` and `--name`.
+Requests answered by `app.fetch(req, {[RELAYED]: true})`; streamed bodies with 50 ms coalescing, 256 KiB chunks and a
+1 MiB credit window; cancel; keepalive; backoff and stop conditions. Settled calls: relayed requests skip an outward
+`serve`'s password guard; a reconnect carries a per-process nonce (`X-JLCode-Process`) so a blip replaces its own
+old socket, while a second `serve` of the same workspace gets 409, stays local and retries every 60 s. Tests
+against a fake relay (`ws` server speaking the codec), §11.
 
 ### X-05c — the relay: Worker + a Durable Object per person (`proxy/`, local Workers runtime)
-GitHub OAuth sign-in (mainline library, e.g. `arctic`); the pairing approval page; per-person DO keyed by OAuth
-identity holding the roster (names, hashed machine tokens, last status/seen) in SQLite storage; the hibernation API
-for machine sockets; relay of `/i/<instanceId>/…` to the right connector with SSE streaming through; the Worker only
-authenticates and hands off. Tests: two people never see each other's machines; a revoked token is refused; a
-dropped browser cancels the relayed request. Ships a deploy checklist (wrangler, secrets, OAuth callback URL).
+Per the settled design §2–§5, §9–§10, §12. `proxy/` with its own `package.json` and `wrangler.jsonc`: the Worker
+(route, cookie check, Origin check, GitHub OAuth via `arctic` limited to the required `ALLOWED_GITHUB_IDS`), the `Person` DO (SQLite roster, hibernatable machine
+and browser sockets, relay of `/i/<instanceId>/<pass>/…` authorized by the per-instance pass and never the cookie,
+every relay response sandboxed (`CSP: sandbox` without `allow-same-origin`) with CORS for the opaque origin, a
+response-header **allowlist** (no `Clear-Site-Data`/`NEL`/`Set-Cookie` from a machine) and credit, sign-out-everywhere
+cutting live sockets and streams, cancel via the relay stream's `cancel()` or a 60 s stalled reader, dead machine
+sockets treated as absent (60 s liveness alarm; a liveness-gated head check — never a response timeout, turns take
+minutes), validation of machine-supplied text,
+SSE relays ended at the pass's expiry, the in-flight guard (off by default — a fair-share knob for shared proxies;
+wall time with any relayed request in flight, pending turns included, counted in memory and persisted on the liveness
+alarm and when the last relay ends, never per frame; at the cap every new relay gets 503 before any frame is sent)) and the `Pairing` registry DO (typed codes
+only, atomic claim); static assets with `_headers` (`frame-ancestors 'none'`) and `not_found_handling: "none"`;
+`/auth/dev` for local runs only. Tests on **`@cloudflare/vitest-plugin`** (the renamed `vitest-pool-workers`): two
+people never see each other's machines; a revoked token is refused and its socket closed; a dropped browser
+cancels the relayed request; the cookie never reaches a machine and never relays; a relay URL opened top-level is
+sandboxed; a pass for one instance fails on another; machine-sent `Clear-Site-Data`/`NEL` never reach the browser. Run by root
+`npm run test:proxy`, not by `npm test`; this slice and X-05d commit only with both green. Ships
+`proxy/DEPLOY.md` (§12).
 
 ### X-05d — the fleet page (`proxy/`, peek)
-Instance tabs with awaiting-input badges framing the selected instance's page in an iframe; back + dropdown on a
-phone; rename an instance; revoke a machine; offline instances greyed with last-seen. Peek in a real browser on a
-desktop and a phone-sized viewport; VISUAL-LOG entry.
+Per the settled design §3, §6, §10: static assets; instance tabs with awaiting-input badges (from the agent-neutral
+status core) framing the selected instance's page in a **sandboxed** iframe at a freshly minted pass — one live iframe at a
+time, unmounted after 5 min hidden, a "pass expires soon / expired — Reload" bar near 12 h; an offline instance
+shows a placeholder (no pass, no frame) until it comes online, and a capped guard shows "fleet relay paused until
+HH:MM" the same way; the roster socket reconnects with backoff and falls
+back to "Sign in with GitHub" when `/fleet/state` says 401; `/?i=…&c=…` opens an instance at a
+conversation (one way); back + dropdown on a phone; rename an instance; forget an
+offline one; revoke a machine ("paired <date> from <place>" shown); offline instances greyed with last-seen; the
+pairing page takes a typed code, never one from the URL; machine-supplied text rendered as text only; the frame area picks its renderer by
+instance `kind` (iframe only, for now — X-70). Peek against `wrangler dev` with `DEV_SIGNIN` and a real
+`serve --fleet` under the fake LLM, desktop and phone viewports, confirming JLCode works inside the sandbox
+(settled design §11), including offline → online recovery of `/events` with no remount by the fleet page and
+Firefox/Safari where available (Chromium pre-verified in X-05·0 R3); VISUAL-LOG entry.
 
 ### X-05e — notifications from the proxy (later)
 One ntfy-style push per awaiting-input event, configured once per account, quiet while that instance's tab is in

@@ -165,6 +165,7 @@ Spec references point at [`SPEC.md`](SPEC.md).
 | D-120 | **X-69b build-time calls — waits on a file being appended to (2026-12-18, ratchet R1–R4 FIX → R5 CLEAN).** (a) **Watching:** a stat poll every 100 ms (`FILE_POLL_MS`), no fs.watch. One `FileFollowMemory` per Session, keyed by the real path the fence admitted; reads go to that real path while the poll watches the given one. The counted end (size and line count) advances only by what the poll has counted, so a wait never reports text it has not checked. A missing file can be waited for: the fence is re-run when it appears, binary is refused then, and a FIFO is never opened. `stream` with `path` is refused. (b) **Identity:** dev+ino, plus a 4 KB fingerprint of the counted tail. A shrink, a new inode or a changed fingerprint ends a wait as "truncated or replaced — continue with offset 1"; deletion ends it as deleted and drops the entry; a change seen in the same pass beats a match. (c) **Plain reads of a followed file** (R1–R3): a read with `offset`/`limit` of a file this conversation has waited on goes through `readFollowed`, a plain-format view over the same window, continuation and memory as a wait, so an offered offset keeps its meaning however the next call is made: the rest of a partly shown line comes first as `[line K, continued] …`, " (it picks up the rest of line L)" marks a line still being written, offset T+1 after a finished last line answers "nothing after line T yet" (T+2 and beyond are refused; files never followed keep the plain past-end error), and `limit` alone starts at line 1. The stored count is trusted only when the file is untouched (same dev+ino, size and mtime) or only grew with its fingerprint intact; anything else drops the entry and returns the ordinary plain read with one line, "[p changed since your last read — line numbers restarted]" — never "continue with offset 1", never re-creating the entry. Unwindowed reads record only the whole lines they showed. (d) **The agent's own edits are not rotations:** `write_file`, `apply_edits` and `delete_file` call `ctx.files.forget(path)` before changing a path (their temp-file + rename gives a new inode, and ext4 may reuse an old one). (e) **A cut UTF-8 character at the end** (R3–R4): `withoutCutChar` (media.ts) holds back a trailing sequence only when it could still become a valid character (lead C2–F4 with in-range continuation bytes: A0–BF after E0, 80–9F after ED, 90–BF after F0, 80–8F after F4), checked exhaustively against `TextDecoder`. `classifyFile` uses it only on a sample cut at 8192 bytes, so a character split there no longer gets a valid UTF-8 file refused (also fixes `file_url` and the shared-file route); a small file ending mid-character is still refused, as before. A plain read holds such a tail back and says so first: "[the last N bytes are not shown: an incomplete UTF-8 character at the end — still being written, or the file is not UTF-8]"; a tail that can never be a character is not trimmed (U+FFFD or refusal, as before). Waits trim silently, because their next read shows the rest. (f) **Deadlines:** a polled source takes one last look at the deadline (`lastLook`), so a wait shorter than the poll still sees output that arrived during it, and a search gets one final pass; on a huge file a search pass already running at the deadline finishes before the timeout is reported (Stop and messages still cut it short). Process waits are unchanged by this. (g) **Shared with processes:** `waitOn` is now generic over a `FollowSource`; `LineMemory` holds the shown-position memory for both; match and no-match footers now also say "line K ended" when a carried line closes with nothing more (X-69a footers gain it too). (h) **Guards:** a seeded file fuzz (`test/file-follow-fuzz-x69b.test.ts`, `JLCODE_FILE_FUZZ_BUDGETS`, falling back to `JLCODE_FUZZ_BUDGETS`) mixes waits, searches and plain reads against a writer at offered offsets; both fuzzers share `test/helpers/follow-fuzz.ts`, refuse budgets under `MIN_FUZZ_BUDGET` (100; a clip marker alone overruns smaller ones), and stop 5 s before `FUZZ_TIMEOUT_MS`. (i) Live fixtures re-recorded (agents-p9g-live (e) took three tries: gpt-4o-mini's root twice wrote the file itself after loosening the child; replay is deterministic; ≈$0.084 in all, Joshua approved), 18 orphans pruned. Left as hardening: H-44…H-47. | Each was a real defect or gap found by the review rounds against the code, or a small choice the design delegated to the build | X-69; D-119, D-104 |
 | D-121 | **X-69c build-time calls — the pane shows an active wait, and a turn stays working through its tool rounds (2026-12-18, ratchet R1–R2 FIX → R3 CLEAN).** (a) **The line:** it takes the rotating working word's place in `.working` (no new panel; a wait wins). Wording (`web/src/wait-status.ts`, pure): "waiting on <target>[ (<stream>)] for <what> · <elapsed>", "waiting for <path> to appear[, then for <pattern>] · <elapsed>"; no pattern = "new lines"; patterns as `/src/` or `/src/i`, `until`+`iuntil` joined by " or "; the process id as-is; the stream named only when not the combined default. Elapsed is coarse (12s, 2m, 1h 05m) and ticks each second on the browser's clock from the server's `elapsedMs` (skew-proof); the deadline ("gives up after 1m 30s" / "no time limit (forever)") and the untruncated text are in the hover title. Paths over 40 chars keep their end, cut at a folder boundary; patterns over 32 keep their start; never splitting a surrogate pair; CSS ellipsis last (`flex-shrink: 0`, else the line collapsed to 0 px — found only by the peek). (b) **Plumbing:** `ToolContext.onWait` (`WaitStatus`: kind process|file|appear, target, stream, patterns, startedAt, deadline); the session emits a `wait` event (view or null) and carries `activeWait` in `stateOf`, so the roster, `added` frames and `/session/:id/state` restore it after a reload; never persisted. The line starts only once a wait really blocks (`onWatch` / `onAppearWait`): nothing for one-check searches, refusals or waits answered at once. An awaited file appearing becomes the follow phase through `update`, keeping startedAt and the deadline. One wait per session; each start has a token and a stale end never clears a newer wait; the tool's `finally` and `doExecute`'s `finally` end it on every path (match, new output, timeout, process ended, file replaced/deleted, hard/soft Stop, inbound message, a throw); idle/halted also clears it in the browser. Sub-agent panes show their own waits. Fake driver: `wait: <json>` calls read_file with those args. (c) **A turn stays working through its tool rounds** (R1, a pre-existing bug the wait line exposed: `working` went false at every `assistant-end`, so during any tool round Stop was disabled, the composer said "Send", and a background tab blipped "idle"). Now an `assistant-end` whose reply called tools (its `entry`, or `finishReason` "tool_calls") keeps `working`, and a new `toolRound` flag runs until the next `assistant-start`; status idle/halted clears working, toolRound and wait; running sets working. Stop's live state is the pure `turnActive` (working, a wait, or a foreground command, plus the subtree), the composer's queue mode is `composerBusy`. Attention now fires once per real end, not per tool round; read-aloud speaks only at the turn's end. The rotating working word shows during tool rounds as "the turn is still going". (d) **"Looks hung" is measured at render time** (R2) by the pure `hungFor(slice, now)` from the slice's last event, never at rest or in a tool round; the 2 s interval only re-renders. A silent tool round over 20 s therefore no longer flashes the Retry banner as the next model call starts (a Retry there would abort a healthy request); a really hung request still shows it after 20 s. Mid-turn compaction no longer shows the banner (its Retry errored anyway). | Each was a real defect found by the review rounds or the peek, or a small choice the design delegated to the build | X-69; D-119, D-120, D-70 |
 | D-122 | **X-05 designed — the Cloudflare fleet proxy (2026-12-20, Joshua's calls in two question rounds).** (a) **Topology: JLCode dials out.** A `--fleet` launch starts a connector that opens an outbound WebSocket to the proxy's Durable Object; each request arriving over it is answered in-process by the existing Hono app's `app.fetch(request)` and the response (SSE included) streams back. JLCode stays bound to localhost with no password (D-40); no route is added for the proxy, and with no `--fleet` none of this code runs. Rejected: **Cloudflare Tunnel (`cloudflared`)** — no tunnel code to write, but a binary on every machine, a stable hostname per instance (which D-56's free-port pick fights), and no roster or status, which is the point of the fleet. The price of the choice is a small framing protocol (concurrent requests, streamed bodies, cancel when the browser drops an SSE); **search for a maintained HTTP-over-WebSocket library first** (D-45) before writing one. (b) **Where:** a `proxy/` subfolder with its own `package.json` and wrangler config, excluded from the npx package; it may import shared types from the main code, never the other way. (c) **Two credentials for two jobs.** *People → proxy:* **GitHub OAuth** (Joshua wants to try it; via a mainline library such as `arctic`; Google may follow). Whoever hosts a proxy registers their own GitHub OAuth app and sets its id/secret as Worker secrets, so self-hosting is deploy + two secrets. *Machines → proxy:* **paired once** — `jlcode fleet pair <url>` runs a device-code flow (RFC 8628 shape): it prints a short code and link, Joshua approves the machine while signed in, the proxy issues a long random **per-machine token** and keeps only its hash; the local config store keeps url + token. Rejected: Joshua's own alternative, a username + password kept on each machine and matched by the proxy — every machine's safety would hang on a shared secret staying secret, and usernames can be squatted. A stolen machine token can only attach a fake machine to its owner's list (revocable from the fleet page); it cannot show anything. (d) **Tenancy by construction: one Durable Object per person**, its id derived from the OAuth identity. A browser reaches only its owner's DO and a machine token connects only to its owner's DO, so isolation is a property of the routing, not of a filter someone must remember. (e) **Launch: `serve --fleet`, every time** (Joshua) — pairing stored the details, so the flag takes no arguments; without it the instance stays purely local. (f) **Identity and name:** an instance id is generated once per (machine, workspace) and kept in the local config store; the display name defaults to `host · folder` (`--name` overrides) and **is editable on the proxy**, which stores the override keyed by instance id. (g) **The proxy stores no conversation content** — only identity, hashed machine tokens, instance names and last status/last-seen. Offline instances show greyed. (h) **No remote launch, no command filtering:** the proxy relays every route (including `/shutdown`) — authenticated adults; it cannot start an instance. (i) **UI: a fleet page that frames each instance's unchanged JLCode page in an iframe**, under a thin strip of instance tabs with awaiting-input badges (on a phone: back + dropdown). Accepted as replaceable if it stinks. JLCode's own page gains nothing for the proxy. (j) **JLCode must work mounted under any path prefix** — the only change the proxy asks of the main app, and worth having on its own (a self-hoster or a service rarely gives it a domain). Root-absolute `fetch("/…")`/`EventSource("/…")` in `web/src/api.ts`, the Vite base, `?c=` links (D-115), minted `file_url` links (D-118) and the cookie's `Path=/` all go relative or base-aware. (k) **Notifications go from the proxy** (Joshua agreed): it already sees every instance's awaiting-input status, so it can send one ntfy-style push per event and stay quiet while that tab is being looked at — one setup per account instead of per machine. A later slice; the status the connector pushes must carry awaiting-input from day one. (l) **Stay on the Workers Free plan.** Figures read 2026-12-20 from Cloudflare's DO pricing/limits and Workers limits pages: 100,000 DO requests/day; 13,000 GB-s/day of duration (≈29 h/day of one awake 128 MB object); 32 MiB per received WebSocket message; incoming WS messages billed 20:1 as requests; 10 ms CPU per Worker request; a DO stays awake (billed) while a response stream is in flight. Rules that follow: machine sockets use the **hibernation API** and streams flow only while a browser is watching (duration ≈ hours watched); the connector **batches events** (~50 ms frames, not one per token); bodies over the message limit are **chunked** (the streaming framing does this anyway); the Worker only authenticates and hands off to the DO. A busy shared proxy could exhaust the duration allowance; self-hosters each get their own. | Joshua wants to watch and answer every running JLCode from one place, his phone included, let others use his hosted proxy or run their own, and keep the local app no more complicated than it is. Dialing out keeps every machine off the internet and gives the roster for free; a DO per person makes isolation structural; pairing gives configure-once without a password living on the machine. | Joshua; SPEC §18, §19, §20; X-05; D-18, D-20, D-40, D-43, D-45, D-56, D-115, D-118 |
+| D-123 | **X-05·0 settled — the fleet proxy's settled design (2026-12-21, ratchet R1–R8 FIX → R9 CLEAN).** Refines D-122 without overturning it; the whole design is DECISIONS "X-05 — fleet proxy: settled design". (a) **The machine generates its token secret** and the proxy only ever sees its hash (D-122 (c) had the proxy issue it). (b) **Instance content never runs on the proxy origin** (Joshua's protocol-level redirect, *Settled* S1): every relay response is `CSP: sandbox` without `allow-same-origin`, and relay authority is a per-instance, 12 h, epoch-bound **pass** in the path — never the person's cookie — so a device cannot command other devices; this replaced a "new machine" trust gate. Pairing codes are typed, never pre-filled. (c) Relay response headers pass an **allowlist** (a machine-sent `Clear-Site-Data` cleared every proxy cookie in Chromium). (d) **No response timeout** — turns take minutes; dead sockets are found by a 60 s **liveness alarm** instead. (e) The **in-flight guard** (billed wall time with any relayed request in flight) is **off by default**, a fair-share knob for shared proxies (≈ 28 h ÷ heavy users); one person cannot exceed the free plan. (f) A required **`ALLOWED_GITHUB_IDS`** limits who may sign in (unset = closed; coordinator's call, pending Joshua's confirmation). (g) Custom framing over `ws`, not a library (capnweb's in-memory session dies with hibernation). (h) Adapters (X-70): their transcript text may pass through the proxy, never stored (Joshua, *Settled* S2). | Nine review rounds against the code and Cloudflare's runtime, with the sandbox scheme verified in real Chromium 159 (R3); each call closes a defect a round found or is the simpler of two working designs | D-122; SPEC §18; X-05, X-70; DECISIONS "X-05 — fleet proxy: settled design" |
 | D-86 | **A config can name its own OpenRouter routing, and it replaces the signature pin at send time (2026-10-06).** *(Amended by D-86a: the block is now set with `config set/add --provider`, hand edits remain for anything richer, and `--provider` alongside `--model` suppresses the warning below.)* `ModelConfig.provider` is OpenRouter's `provider` object, hand-edited and sent **verbatim** — e.g. `{"only":["openai/flex"],"allow_fallbacks":false}`, exactly as a model card's endpoint pin reads. When it is set it **wins outright** over the automatic pin (D-49/H-02) on every request to the working model, first call included — turns, the title ask, same-model compaction, and the **command watchdog's** out-of-band ask, which before D-86 sent no `provider` at all (an unpinned replay of signed history; found by the D-86 review). Only a **non-empty plain object** counts (`configuredRouting()`): a bare string — the obvious typo for the object form — or `{}` is ignored and the pin applies, because spreading a string sends `{"0":"o",…}` and `{}` would switch the pin off with nothing in its place. `config which` prints the block, or says it is being ignored and why, and **every** CLI surface that mentions it (the `config model` switch-back row and picker, the `config set --model` warning) judges it through the same check, so none can call a block active that the session ignores; the journal's debug records (turn and watchdog) log it whole as `routing` rather than squeezing an endpoint slug into `pinnedTo`, which would read as a provider switch on every turn. The pin itself is untouched: the journal still records which backend served each turn, and dropping the field falls straight back to it. The choice lives in **one helper** (`Session.routing()`) that every request to the working model goes through, so the title ask and same-model compaction summary route exactly as the turn whose cache they ride (D-81). A **cross-model compactor gets neither**, the same rule that already kept the pin off it — an endpoint named for one model means nothing to another. `provider` joins D-82's **model-specific fields**: `config model` never carries it to a sibling, and shows it as a `routing` row when switching back to a config that has one (and in the picker's detail). `config set --model` edits in place and so keeps it — consistent with `pricing`/`acceptsImages` there — but **warns**, since a stale endpoint pin fails hardest of the three. | Joshua's call: overriding the pin mid-thread can make a backend reject replayed reasoning signatures, and that is **the user's to own** for switching — not something to guard against by weaving the override into the pin's recording. Deciding at send time and nowhere else keeps the two concerns from touching. The pin's own shape (`order` + no fallbacks) cannot express an *endpoint*: OpenRouter reports the provider name (`OpenAI`), not the endpoint slug (`openai/flex`), so pinning by `order` would quietly land on the standard endpoint | D-49, D-81, D-82; `src/session/session.ts` (`routing()`), `src/config/types.ts`, `src/config/operations.ts` (`configuredRouting`, `describeRouting`), `src/config/commands.ts`, `src/config/model-command.ts`, `test/provider-routing.test.ts`, `test/session.test.ts`, `test/ephemeral-cache-contract.test.ts`, `test/interruption.test.ts`, `test/llm-client.test.ts`, `test/config-model-switch.test.ts` |
 | D-86a | **`--provider` takes endpoint slugs, never JSON; fallbacks default off (2026-10-06).** `config set/add --provider openai/flex` (comma-separate several) writes `{"only":[…],"allow_fallbacks":false}` and reads the result back in full; `--provider none` removes the block. It **merges** over a valid hand-edited block — replacing only `only`, keeping every other key, a hand-set `allow_fallbacks` included — and replaces a malformed one outright. Duplicate and stray-comma entries are dropped. JSON-looking input (`{`, `[`, `"`) is refused with a pointer to `config.json`, as are an empty list and a slug with whitespace, before anything is written — and on `add`, before the key prompt, so a typo is not reported after the secret is typed. `config set --model X --provider Y` is one decision, so it does not trigger the stale-routing warning. | Joshua's call: *"passing json in is not a good idea"* — a shell-quoted object is easy to get wrong and impossible to read back at a glance — and *"default allow_fallbacks to false but the file format supports editing by hand if we want something else."* The merge is what makes that division of labour hold: a flag that rewrote the whole block would silently undo the hand edits the file format exists for. `only` is written first so the stored block reads like the model card it came from | D-86; `src/config/commands.ts` (`providerFlag`), `src/config/operations.ts` (`routingWithOnly`), `test/provider-routing.test.ts` |
 | D-85 | **A chip inside a filled button stops carrying the panel's fill, and a promoted peek waits for the *descriptor* rather than for any slice (2026-09-15 — X-55 + X-50(2) shipped).** Two "the UI lies to you for a moment" defects off Joshua's observed-items list. **X-55 was the one-liner it looked like:** `.actions button.primary code` now darkens the button it sits on (`rgba(8,17,31,.16)`) instead of painting `--panel-2`, because the button's text is near-black for contrast against `--accent` and the chip's fill was near-black too — measured off the real pixels at **1.19:1, fixed to 5.82:1**, on `Remember <root>`, the highest-stakes control in the app. The general lesson is the one the row named: **`--panel-2` means two things** — *a surface darker than the panel* and *a chip* — and they contradict each other the instant a chip sits on something that is not the panel. The row's parenthetical is also answered and acted on: there is **no light mode**, so `markdown.ts` stops asking the OS for **mermaid's** theme and pins it dark; a light diagram on a dark panel was half of a light mode, which is worse than neither. **X-50(2) was not the one-liner it looked like** — see D-85a. | Both are invisible to tests and obvious to eyes, which is the category working-discipline 5 exists for; the contrast number comes from sampling the two screenshots rather than from computing what the CSS ought to produce | X-55, X-50; VISUAL-LOG "X-55 + X-50(2)"; `web/src/styles.css:1288`, `web/src/markdown.ts:34`, `web/src/App.tsx`, `web/src/session-state.ts` |
@@ -331,6 +332,7 @@ Spec references point at [`SPEC.md`](SPEC.md).
 | X-03 | Curses frontend | Core built transport-agnostic so it's additive | SPEC §3, §11 |
 | X-04 | VS Code plugin (webview) | HTTP-first + embeddable bare chat view keep this open | SPEC §3, §11 |
 | X-05 | Remote control / fleet view proxy — **designed 2026-12-20 (D-122)**, see ROADMAP "X-05" | Needs stable instance identity + "awaiting input" status | SPEC §18 |
+| X-70 | **Agent adapters** — show non-JLCode agents (Codex in code-server first) in the fleet through browser-injected JS; compatibility mode, limited features (status, transcript text, input) | Joshua, 2026-12-20. Not built in X-05; X-05 keeps room for it (instance `kind`, agent-neutral status, a second connection type, a built-in chat view instead of the iframe, an adapter-scoped token) — DECISIONS "X-05 — fleet proxy: settled design" §13 | SPEC §18; D-122 |
 | X-06 | Browser-driven app testing | Playwright/Puppeteer (not jsdom); maybe just CLI | SPEC §17 |
 | X-07 | File viewer + upload/download chrome | Redundant inside VS Code; wraps the standalone chat view | SPEC §11 |
 | X-08 | Agent-directed minimize/expand (collapsible context items) | Non-destructive, same overlay principle as compaction; ship after the core loop is proven | SPEC §15 |
@@ -833,6 +835,781 @@ to appear · 12s"). It is the status line, not a new panel.
 Says: wait rather than poll; follow output with the footer's offset, not a negative one; `until` and
 `iuntil` take regular expressions, per line; `"forever"` on a file ends only on a match, new lines,
 a message or Stop.
+
+### X-05 — fleet proxy: settled design (2026-12-20)
+
+> X-05·0 of the ratchet: D-122 (Joshua's calls, binding) + SPEC §18 turned into a build plan concrete
+> enough that X-05a–d make no design calls of their own. Everything not marked **(J)** is Claude's
+> resolution, accepted as the plan unless Joshua overrides it. One point argues with D-122's wording and
+> is flagged, not changed; Joshua redirected its consequence into a protocol-level fix: *Settled* S1.
+> **Flagged deviations from D-122:** (c) the machine, not the proxy, generates the token secret (§4), and
+> (c)'s "self-hosting is deploy + two secrets" is now three secrets (`GITHUB_CLIENT_ID`,
+> `GITHUB_CLIENT_SECRET`, `SESSION_SECRET`) plus a required var `ALLOWED_GITHUB_IDS` (§4, §12); (g) the
+> proxy also keeps a machine's coarse pairing place, `paired_from` (§5); (l) "duration ≈ hours watched" is
+> refined to "≈ hours with a relayed request in flight" (§10).
+
+**Shape in one paragraph.** `serve --fleet` opens one outbound WebSocket per running instance to
+`wss://<proxy>/machine/connect`. The Worker authenticates the machine token and hands the socket to
+the owner's Durable Object (`Person`), which accepts it with the hibernation API. A signed-in browser
+loads the fleet page (static), which gets the roster over a hibernatable WebSocket, mints a
+per-instance **pass**, and frames `/i/<instanceId>/<pass>/` in a **sandboxed** iframe. Every request under
+`/i/<instanceId>/<pass>/…` goes Worker (pass check — never the person's cookie) → `Person` DO → as frames
+down that instance's socket → the connector → `app.fetch` in-process → the response streams back the same
+way, carrying `CSP: sandbox`, so instance content never runs on the proxy origin (§9). Between requests
+nothing is in flight and the DO hibernates.
+
+#### 1. JLCode under any path prefix (X-05a) — the inventory
+
+**The server never learns its prefix.** Every URL the client and server hand out becomes
+*document-relative*, resolved against the app's root page, which is always `<prefix>/` (the app has
+no client-side routes; `?c=`/`?session=` are query strings). Whoever mounts it (the DO, X-05a's test
+proxy, a self-hoster's nginx) strips the prefix and **must redirect `<prefix>` → `<prefix>/`**, since
+relative URLs from `/i/abc/<pass>` would resolve against `/i/abc/`. Under the fleet the prefix is
+`/i/<instanceId>/<pass>`, so relative URLs carry the pass with no help from JLCode. Found by grepping `"/`, `` `/ ``, `fetch(`,
+`EventSource`, `href`, `src=`, `location`, `Location`, `Path=`, `redirect` over `src/` and `web/src/`:
+
+| Where (file · symbol) | Today | Becomes |
+| --- | --- | --- |
+| `web/src/api.ts` · every `fetch(...)` and `postJson(...)` call (≈45: `/conversations`, `/conversation/:id…`, `/session…`, `/chat`, `/config`, `/configs`, `/mcp`, `/model-config*`, `/model-catalog`) | `"/x"` literals | `"x"` (no leading slash) |
+| `web/src/api.ts` · `openBus` (`new EventSource("/events")`), `openEvents` (`/session/:id/events`) | root-absolute | `"events"`, `` `session/${id}/events` `` |
+| `vite.config.ts` · `defineConfig` | no `base` (= `/`, so built `index.html` says `/assets/…`) | `base: "./"`; the lazy `mermaid` chunk then resolves via `import.meta.url`, no change needed |
+| `web/index.html` · `<link rel="icon" href="/favicon.svg">` | root-absolute | `./favicon.svg` (don't rely on Vite's rewrite; the test checks the built file) |
+| `src/server/server.ts` · `attachmentUrl` (rendered as `<img src>`/`<a href>` in `web/src/App.tsx`'s attachment strip) | `/conversation/…/attachment/…` | `conversation/…` — computed per response by `entryView`, never persisted, so the change is free |
+| `src/tools/file-url.ts` · `fileUrl` (D-118; the agent writes it into markdown) | `/conversation/…/file/…` | **minted unchanged** (old conversations hold the absolute form and agents were taught it); instead `web/src/markdown.ts` · `renderMarkdown` sanitizes with a **dedicated `DOMPurify(window)` instance** carrying an `afterSanitizeAttributes` hook (`addHook` is global per instance, and mermaid shares the default copy): an `href`/`src` starting with a single `/` becomes `.` + it. In agent output a root-absolute URL can only ever have meant "this JLCode", so the rule is general, not a `/conversation/` special case. `fileUrl`'s comment ("resolves against whatever origin") is corrected |
+| `src/server/auth.ts` · `createAuthGuard` one-hit redirect `Location: url.pathname` | root-absolute | relative: the last path segment, or `./` |
+| `src/server/auth.ts` · `loginPage` script: `fetch('/auth/login')`, `location.replace('/')` | root-absolute | the page is served at whatever path was asked for, so the guard passes `root` = `"../".repeat(depth)` with depth = (count of `/` in `url.pathname`) − 1, or `"./"` when that is 0, into `loginPage`; the script posts to `root + "login"` and then `location.reload()` (lands on what was asked for, not `/`) |
+| `src/server/auth.ts` · `setCookieHeader` `Path=/` and the route `POST /auth/login` | cookie for the whole origin | **no `Path` attribute**, and the login route moves to **`POST /login`** (one segment at the app root): the browser's default cookie path is then the mount (`/x/y` for `/x/y/login` and for the one-hit `/x/y/?token=`). Under a prefix-stripping proxy the server cannot compute a correct `Path`; the browser can |
+| `src/server/server.ts` · `resolveStatic` SPA fallback | any miss → `index.html` | a miss under `/assets/` is a **404**, not `index.html`: with a relative base, a page loaded at a wrong depth would otherwise get HTML served as JS and fail silently |
+| `src/server/server.ts` · file and attachment routes | `nosniff` | add `Content-Security-Policy: sandbox` (defense in depth, locally too; under the fleet the relay sandboxes everything anyway, §9) |
+| `web/src/App.tsx` · `resolveLink(window.location.search)`, `withLink(window.location.href)` + `history.replaceState` (D-115) | already path-preserving | path unchanged; the `replaceState` call is wrapped in `try/catch` (it works sandboxed in Chromium 159; older engines have refused it in opaque-origin documents) — a throw then only costs the address-bar link |
+| `web/src/api.ts` · `openBus` and the `App.tsx` effect that opens it (`es.onerror = () => setConnected(false)`) | relies on `EventSource`'s own retry | **re-open when `readyState === CLOSED`**: an `EventSource` that gets an HTTP error (the relay's `502` while an instance is offline, a `403`) is **never retried by the browser** (verified, Chromium 159) — only a mid-stream drop or a `200` that ends is. So the effect re-creates the bus with backoff 1 s doubling to a 30 s cap, ±20 % jitter, reset on `open`; `connected` stays false meanwhile, so the "disconnected" indication stays truthful. `openEvents` has no caller: convert its path for the scan or delete it — never give it a blind re-open (it would loop on a dead session's `404`). A general robustness fix (a local `serve` restart benefits too) that keeps the proxy dumb: offline stays a plain `502` |
+| `src/server/serve-command.ts` banner URLs (`base`, one-hit URL, curl lines) | local `http://host:port/` | unchanged — they describe the local socket |
+
+**Running sandboxed (the fleet, §9) — what JLCode's page meets, checked in the code.** Its document has
+an opaque origin. `localStorage` throws: `web/src/prefs.ts` (`readPref`/`writePref`) already wraps both
+directions in `try` and falls back to defaults, so prefs simply don't persist under the fleet (and, a
+bonus, instances no longer share them); it is the only storage user. `navigator.clipboard`: the iframe
+grants `clipboard-write`, and `web/src/clipboard.ts` · `copyText` falls back to `execCommand("copy")`
+inside the gesture if the API refuses. `window.confirm` (`web/src/ModelManager.tsx` · `leaveOk`, "Discard
+the unsaved changes?") needs **`allow-modals`** — without it `confirm` returns false silently and a dirty
+editor can never be left. `target="_blank"` links (attachments, agent markdown, OpenRouter's key page)
+need `allow-popups`; with `allow-popups-to-escape-sandbox` an outside site opens normally, while a popup
+on a relay URL is re-sandboxed by the response header. **`<a download>` is ignored** in the opaque frame
+and navigates the frame instead (verified): the `renderMarkdown` hook strips `download` and forces
+`target="_blank"` on such links (a `Content-Disposition` download still works, verified), and future code
+avoids `download`. Every subresource is now cross-origin to the
+opaque document: Vite's `crossorigin` module scripts, the lazy `mermaid` chunk, `fetch`, and
+`EventSource` all need `Access-Control-Allow-Origin` on relay responses (§2 *Headers*); `fetch` POSTs with
+a JSON body are preflighted (§3). **Verified in R3 (Chromium 159, real browser):** module scripts and
+dynamic import, `fetch`, preflighted POSTs and `EventSource` with `Origin: null` + ACAO `*`; no Lax/Strict
+cookies sent from the sandboxed document; relative URLs; `replaceState`; `localStorage` and
+`document.cookie` throw catchably; `confirm` with `allow-modals`; a top-level relay URL sandboxed; the
+parent unreachable; explicit-origin `frame-ancestors`; popups re-sandboxed; `Content-Disposition`
+downloads. **Firefox and Safari are still to check** — X-05d's VISUAL-LOG entry records them.
+
+**Guarding it.** A Tier-0 source scan (`test/prefix-mount.test.ts`) fails on `fetch("/`, `` fetch(`/ ``,
+`EventSource("/`, `EventSource(`` `/ `` and `postJson("/`/`` postJson(`/ `` in `web/src`, and on any
+`src="/` or `href="/` in the built `dist/web/index.html`. A prefix-stripping test proxy
+(`harness/peek/prefix-proxy.mjs`, imported by both the test and `peek.mjs`: plain `node:http` forwarding
+`/x/y/*` to the app, redirecting `/x/y` → `/x/y/` **with the query string kept** (D-115's `?c=`), and
+**recording every request outside the prefix**) drives: index → its assets → the API
+calls the page makes on load → a one-hit sign-in on an outward-auth app (cookie lands, `Path` absent,
+redirect stays under `/x/y/`) → a file URL and an attachment URL rendered through `renderMarkdown`
+resolve under the prefix. Escapes must be zero. The bus re-open gets a Tier-0 test of its backoff logic
+(pure, fake timers) and one against the prefix proxy answering `/x/y/events` with `502` then `200`. `peek up --prefix /x/y/` puts the same proxy in front
+so `shot`/`click` see the prefixed page; `peek state` prints recorded escapes.
+
+#### 2. Wire protocol (X-05b ↔ X-05c)
+
+**Library search (D-45), 2026-12-20.** Candidates read: `capnweb` 0.13 (Cloudflare, maintained, runs
+in Node and Workers, carries `ReadableStream`s) — rejected because its session keeps import/export
+tables in memory, and the hibernation API evicts DO memory between messages: after a hibernation the
+connector's session would be dead while its socket stays open, so we would either keep the DO awake
+(≈10,800 GB-s/day per person, D-122 (l) breaks) or rebuild capnweb on a custom hibernation transport
+and still lose its state. `http-over-websocket` 0.0.4 (single author, four months old, browser client
+only, no server side) — not maintained enough and the wrong direction. Byte multiplexers
+(`@chainsafe/libp2p-yamux`, mplex) carry per-stream window state across idle periods (same hibernation
+problem) and would still need HTTP/1.1 parsed on top. Tunnels (`untun`, `localtunnel`, `cloudflared`)
+are D-122's rejected topology. **Decision: a small custom framing, specified below**, with one
+dependency-free codec module **`src/fleet/protocol.ts`** (types, constants, encode/decode, no Node or
+Workers APIs) imported by the connector and by `proxy/` (D-122 (b): proxy imports main code, never the
+reverse). The connector's socket is **`ws`** (Node 20 has no global `WebSocket`; `engines` is
+`>=20`). Its statelessness between requests is the property the library candidates lacked.
+
+**Connection.** `GET /machine/connect` with `Upgrade: websocket` and headers `Authorization: Bearer
+<machine token>`, `X-JLCode-Fleet: 1` (protocol version), `X-JLCode-Kind: jlcode`, `X-JLCode-Instance:
+<instanceId>`, `X-JLCode-Process: <nonce>` (16 random bytes made once per `serve` process, so the
+DO can tell this process reconnecting from a second process), `X-JLCode-Name: <default name,
+percent-encoded>`, `X-JLCode-Version: <jlcode version>`. Refusals happen **before** the upgrade, as HTTP
+statuses the connector reads from `ws`'s `unexpected-response`: `401` unknown/revoked token, `403`
+instance id bound to another machine, `409` this instance is connected and alive **from another
+process** (§8), `426` protocol version unsupported (body `{"supported":[1]}`), `5xx` transient. Accepted
+sockets get `ctx.acceptWebSocket(ws, ["inst:<id>", "mach:<machineId>"])` and
+`serializeAttachment({instanceId, machineId, kind, process, connectedAt, v: 1})`; the connector sends
+its first `"ping"` on open. **Liveness** of a socket = `max(getWebSocketAutoResponseTimestamp(ws),
+connectedAt)` (the timestamp is null until the first ping) is < 75 s old. **A non-live socket is treated
+as absent everywhere** — relay, roster, duplicate check: the DO closes it (`1011`, which also triggers a
+roster snapshot, §6) and answers as if the instance were offline. An unclean drop (sleep, half-open TCP)
+produces no close event and a hibernated DO has nothing to notice it with, so a **liveness alarm** runs
+every 60 s while any `inst:` socket is connected: armed on accept when `getAlarm()` is null; each run
+closes non-live sockets, writes their `last_seen`, persists the in-flight guard count (§10), pushes the
+snapshot, and re-arms only if at least one `inst:` socket is still **open and live** (one it has just
+closed may still be listed while closing). The `"ping"`/`"pong"` auto-response is set in the `Person`
+constructor, so it survives every wake (Cloudflare's examples do the same).
+
+**Messages.** Text messages are JSON objects with `t`, except the literal keepalive strings. Binary
+messages are body chunks: byte 0 = `0x01` request body (DO→connector) or `0x02` response body
+(connector→DO), bytes 1–4 = stream id (u32 big-endian), the rest = payload, **≤ 256 KiB** (128× under
+the 32 MiB received-message limit; small enough that the DO never holds more than its credit window).
+
+| `t` | Direction | Fields | Meaning |
+| --- | --- | --- | --- |
+| `req` | DO→C | `id` (u32), `method`, `path` (prefix-stripped path + query, starts with `/`), `headers` (`[name, value][]`, lower-case), `body` (bool) | a relayed request; if `body`, chunks `0x01` then `end` follow |
+| `res` | C→DO | `id`, `status`, `headers` | response head; chunks `0x02` then `end` follow |
+| `end` | both | `id` | the body in that direction is complete |
+| `error` | C→DO | `id`, `message` | `app.fetch` threw, or the body stream errored: before `res` the DO answers 502; after it, aborts the browser's stream |
+| `cancel` | DO→C | `id` | the browser went away (how the DO learns it: §3 *Disconnects*): the connector cancels the body reader (Hono's `stream.onAbort` fires, exactly as with the Node adapter) and aborts the request's signal |
+| `credit` | DO→C | `id`, `bytes` | flow control, below |
+| `status` | C→DO | §6 | the instance's status summary |
+| `"ping"` / `"pong"` | C→DO / DO→C | literal text | keepalive via `ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping","pong"))`: answered **without waking the DO**, and `ctx.getWebSocketAutoResponseTimestamp(ws)` doubles as last-seen |
+
+**Ids.** The DO allocates request ids (a counter from a random start, skipping ids in flight). Its
+in-flight map lives in memory, which is safe: a DO with a relayed response in flight is awake by
+definition and cannot be evicted; if its socket closes, every stream on it is errored. **No response
+timeout:** many JLCode responses legitimately take minutes — `POST /chat` resolves at turn end (`send` →
+`openTurn` → `advance` → `runLoop`), `/session/:id/approve`, `/answer`, `/continue`, `/retry` and `/cap`
+resume the turn the same way, `/compact` awaits `compactNow()` — and a timeout would show an error and
+lose the new conversation's `sessionId` that `App.tsx` reads from `sendChat(null, …)`. Such a pending
+request keeps the DO awake and billed for as long as the turn runs (D-79: turns are unbounded), which is
+what §10's in-flight guard measures. The liveness alarm already guarantees a dead socket cannot leave an
+`EventSource` stuck in CONNECTING (which never reaches CLOSED, so X-05a's re-open would never fire);
+on top of it, a **liveness-gated head check** — 60 s after a `req` with no `res`, if the socket is
+non-live the DO closes it `1011` (→ `502` for every in-flight entry on it), otherwise it keeps waiting,
+indefinitely — is a latency improvement only, not load-bearing. Each entry keeps the **epoch of the pass**
+that opened it (§4 *sign-out-everywhere*).
+
+**Headers.** DO→connector strips `accept-encoding` (so a relayed `app.fetch` response is never compressed —
+the allowlist below drops `content-encoding`, and a future `hono/compress` would otherwise garble bodies),
+`cookie`, `authorization`, `host`, `cf-*`, `x-forwarded-*`,
+`x-real-ip`, hop-by-hop (`connection`, `upgrade`, `keep-alive`, `te`, `transfer-encoding`) and
+`content-length`. **The person's session cookie never reaches a machine** (nor is it honoured by the
+relay, §9). Connector→browser is an **allowlist**: the DO passes only `content-type`,
+`content-disposition`, `content-language`, `cache-control`, `etag`, `last-modified`, `expires`, `vary`,
+`retry-after`, `location` (3xx only) and `content-security-policy` (passed through: every CSP header is
+enforced, so a machine can only tighten — X-44's `img-src` keeps working under the fleet), and drops
+everything else. A blocklist would not do: Chromium honoured a machine-sent `Clear-Site-Data: "cookies"` on
+the frame's document (or a relay URL opened as a popup) by clearing **all** proxy-origin cookies (on a
+custom domain, the registrable domain's), and `NEL`/`Report-To`/`Reporting-Endpoints` could set up
+origin-wide reporting that leaks other instances' passes from URLs. Dropped examples: `Set-Cookie`,
+`Clear-Site-Data`, `NEL`, `Report-To`, `Reporting-Endpoints`, `Strict-Transport-Security`, `Alt-Svc`,
+`Service-Worker-Allowed`, `Set-Login`, CORS and `X-Frame-Options`, and hop-by-hop headers (Hono's
+`streamSSE` sets `Connection`/`Transfer-Encoding`). The DO then adds on **every** relay response (documents, JSON, SSE, files, and the proxy's own
+offline/403 pages under `/i/`):
+`Content-Security-Policy: sandbox allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox
+allow-downloads allow-modals; frame-ancestors <proxy origin>` (`<proxy origin>` =
+`new URL(request.url).origin`, right with `workers.dev` and a custom domain both live; spelled out because
+`'self'` is ambiguous for a sandboxed response; no `allow-same-origin`, no `allow-top-navigation`; on non-documents
+the directive is inert), `Access-Control-Allow-Origin: *` (no credentials: the pass is the authority),
+`Referrer-Policy: no-referrer` (passes are in URLs), `X-Content-Type-Options: nosniff`.
+
+**Bodies, batching, chunking.** Request bodies are capped at **32 MiB** (DO answers 413 above it) and
+sent in ≤256 KiB chunks; the connector buffers the whole request body before `app.fetch` (the Node
+adapter already does). Response bodies: the connector reads the `Response` body and **coalesces** into a
+frame, flushed when 256 KiB are buffered, **50 ms after the first unsent byte**, or at end of stream —
+one rule for every body: a JSON reply ends at once (no added latency), a static file fills frames, an
+SSE stream sends at most 20 frames/s however fast tokens arrive.
+
+**Flow control.** Each response gets a **1 MiB credit window**. The connector stops reading the app's
+body while unacknowledged bytes ≥ window; the DO grants `credit` as the browser-side `ReadableStream`
+pulls (its `pull()` callback), so a phone downloading a large `file_url` file never makes the DO buffer
+more than ~1 MiB (128 MB DO memory). Request bodies need no credit (capped, and the connector buffers).
+Credits flow DO→connector, i.e. outgoing, so they are not billed (§10).
+
+**Keepalive.** The connector sends `"ping"` every 30 s and drops the socket (then reconnects) if no
+`"pong"` arrives within 2 intervals. **SSE keepalive:** JLCode's `/events` and `/session/:id/events`
+handlers write an SSE comment (`: keepalive`) after 25 s without output — always, not only under the
+fleet: it is ignored by `EventSource`, harmless locally, and keeps any intermediary from cutting an idle
+stream (cost: ≤ 2.4 frames/min per watched stream).
+
+**Close codes after accept.** `4001` machine revoked (the connector stops retrying), `4008` replaced
+by a newer socket of the **same process** (that process already holds the new one; the old socket just
+ends), `4000` protocol error (retries with backoff),
+anything else (1006, 1012 redeploy, …) → reconnect.
+
+**Versioning.** `X-JLCode-Fleet: 1` names this framing. A proxy keeps accepting the versions its
+deployed connectors speak; a change that an old peer would misread gets `2`. Unknown `t` values are
+ignored by both sides (so a later frame type, e.g. for adapters, is additive within v1).
+
+#### 3. Proxy routes (X-05c)
+
+The **Worker** only authenticates and routes (10 ms CPU, free plan): parse the route, verify the
+session cookie, a relay pass or split the machine token (WebCrypto HMAC), check `Origin` on unsafe
+methods of proxy routes, and `return env.PERSON.get(id).fetch(request, …)` — the response body streams
+through without Worker CPU (`stub.fetch(request)`, no signal — *Disconnects*). Everything is checked **before** `idFromName`, so garbage never names a DO: a
+bad or malformed machine token or session cookie (`^gh-[0-9]{1,20}$`, base64url parts of the right
+length) gets `401`; **every** pass failure on `/i/*` — missing, malformed, bad MAC, expired, wrong
+instance — gets the fixed proxy-written `403` page (a stale epoch is the one the DO detects, with the
+same page). Every route that carries an `ownerKey` (cookie, pass, machine token) is also checked against
+`ALLOWED_GITHUB_IDS` (§4) before `idFromName`: an unlisted or removed id gets the fixed `403` before any DO
+is named or woken — covering `/fleet/*`, pass mints, `/machine/connect`, and stopping well-formed random
+owner keys from creating empty DOs. OAuth (`arctic`'s `GitHub`, 3.x) runs in the Worker: its time
+is I/O to GitHub, not CPU. Everything stateful is in a DO.
+
+**Static assets** (`proxy/public/`: the fleet page `index.html`, the pairing page `pair.html` served at
+`/pair`, their scripts) are served without invoking the
+Worker, so Worker-set headers never reach them. They get theirs from **`proxy/public/_headers`**: for
+`/*`, `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`, `Referrer-Policy:
+same-origin` (without it the Approve button is clickjackable). `wrangler.jsonc` pins
+**`assets.not_found_handling: "none"`** (no SPA fallback), and the build puts nothing under `/i/`,
+`/auth/`, `/fleet/`, `/machine/` or `/pair/` (other than `pair.html`), so those always reach the Worker
+and `run_worker_first` stays unnecessary.
+
+**Disconnects.** The DO answers a relay with a `ReadableStream` it feeds from frames (Cloudflare's DO
+streaming example); when the browser goes away the runtime calls its `cancel()` → the DO sends `cancel`.
+That is the only path in v1. **No-pull backstop:** a relayed stream with bytes waiting and no `pull()` for > 60 s
+is cancelled by the DO — otherwise a dead stream keeps the DO awake (and billed) while keepalives pile
+into the credit window. **Before the head is sent there is no stream to cancel**, so a browser that
+leaves while a `POST /chat` (or `approve`, `answer`, `continue`, `retry`, `cap`, `compact`) waits for its
+turn to end is invisible: the request stays pending until the turn ends. **Accepted** (coordinator's call):
+the turn runs on the machine regardless, and the cost is bounded by §10's in-flight guard.
+`request.signal` forwarding (and the compatibility flags it needs) is left out of v1 to keep entropy down
+(*Open questions* 2).
+
+| Route | Who | Does |
+| --- | --- | --- |
+| `GET /` + static assets | anyone | the fleet page shell, served by Workers **static assets** (free, does not invoke the Worker); it calls `/fleet/state`, and a 401 shows "Sign in with GitHub". `/?i=<instanceId>&c=<conversationId>` selects a tab and opens the iframe at `/i/<id>/<pass>/?c=…` (one way: the sandboxed frame is cross-origin, so its later `?c=` is not mirrored back) |
+| `GET /auth/github?next=<path>` | anyone | random `state`; cookie `__Host-jlf_oauth=<state>.<next>` (`HttpOnly; Secure; Path=/; SameSite=Lax`, 10 min — a `__Host-` cookie without `Path=/` is rejected by browsers); redirect to GitHub (no scopes: public profile only) |
+| `GET /auth/github/callback` | anyone | state must equal the cookie's; `validateAuthorizationCode` → `GET https://api.github.com/user` (with `User-Agent`) → **allowlist check** (§4 *Who may use a proxy*; an unlisted id gets the fixed `403` page and **no DO is created**) → `Person.upsertProfile({id, login, avatar})` → session cookie → redirect to `next` (only a path starting with one `/`, not `//` or `/\`; else `/`). The GitHub access token is discarded, never stored |
+| `POST /auth/signout` (`{everywhere?: true}`) | person | clears the cookie; `everywhere` bumps the DO's session epoch, then **cuts live connections**: closes every `browser`-tagged socket and errors every in-flight relay stream whose pass epoch is older |
+| `POST /pair/start`, `POST /pair/poll` | a CLI, unauthenticated | the `Pairing` registry DO (§7); `/pair/start` is rate-limited per client IP (from `CF-Connecting-IP`; 5/min, counted in memory in the `Pairing` DO, like `/pair/info`; Cloudflare's free rate-limiting rule is an alternative a deployer may add) |
+| `GET /pair` | anyone (static `pair.html`) | the approval page; it posts the **typed** code to `/pair/info`, and on a `401` sends the browser to `/auth/github?next=/pair` **client-side** (the Worker never sees a static page's request). It reads no code from the URL (§7) |
+| `POST /pair/info` (`{userCode}`) | person | the pending pairing's hostname, `place` and age, or `404`; rate-limited per person (10/min, counted **in memory** in the `Person` DO — a DO under attack does not hibernate, and a reset after eviction only restores a fresh minute) so codes cannot be enumerated |
+| `POST /pair/approve`, `POST /pair/deny` (`{userCode}`) | person | §7 |
+| `GET /fleet/state` | person | roster snapshot JSON (§6), with `login`/`avatar` for "signed in as" |
+| `GET /fleet/ws` | person, `Origin` = the proxy | the fleet page's roster socket, hibernatable, tag `browser`; DO pushes snapshot then deltas; the browser sends nothing but `"ping"` every 30 s. **Lifecycle:** the socket is kept while the tab is hidden (it hibernates; costs nothing); on close the page reconnects with X-05a's backoff (1 s doubling to 30 s, ±20 % jitter, reset on open), and **before each attempt** calls `GET /fleet/state` — a browser `WebSocket` cannot see the upgrade's status (a 401 shows up as 1006) — so on `401` it unmounts the frame, drops its pass and shows "Sign in with GitHub" instead of retrying |
+| `POST /fleet/instances/:id/name` (`{name: string\|null}`) | person | set/clear the name override (≤ 80 chars) |
+| `DELETE /fleet/instances/:id` | person | forget an **offline** instance (an online one is refused 409) |
+| `DELETE /fleet/machines/:id` | person | revoke: delete the machine and its instances, close its sockets with `4001` |
+| `POST /fleet/instances/:id/pass` | person | mint a relay pass (§4) → `{pass, exp}`; `503` while the in-flight guard is capped (§10) |
+| `GET /i/:instanceId`, `/i/:instanceId/`, or any `/i/…` whose pass is missing, malformed, expired, for another instance or from an old epoch | — | fixed proxy-written `403` page ("open this instance from the fleet page"), JSON for non-navigations; never relays (never `401`: that status is for machine tokens and cookies) |
+| `GET /i/:instanceId/:pass` | pass | `308` → `/i/:instanceId/:pass/`, **query string kept** (D-115's `?c=`) |
+| `OPTIONS /i/*` | anyone | CORS preflight answered by the **Worker** (no DO): `Access-Control-Allow-Origin: *`, `-Methods: GET, POST, PUT, DELETE`, `-Headers: content-type`, `-Max-Age: 7200` |
+| `* /i/:instanceId/:pass/*` | pass | relay (§2): strip `/i/:instanceId/:pass`, frame down the socket tagged `inst:<id>`; no **live** socket → `502` (an HTML "this instance is offline" page for navigations, JSON otherwise; a non-live one is closed `1011` first); no `res` after 60 s on a socket that has gone non-live → closed `1011` and `502` (a live socket is waited on however long — turns take minutes). **The person cookie is neither required nor honoured** |
+| `GET /machine/connect` | machine token | §2 |
+| `POST /machine/unpair` | machine token | the machine deletes itself (`jlcode fleet unpair`) |
+| `GET /auth/dev?id=&login=` | **local only** | mints a session without GitHub when `env.DEV_SIGNIN === "1"` **and** the request host is `localhost`/`127.0.0.1` — for X-05c tests and the X-05d peek; the deploy checklist says never to set it |
+
+#### 4. Identity and tenancy
+
+- **Owner key** = `gh-<GitHub numeric user id>` (stable across renames, unlike the login). The DO is
+  `env.PERSON.idFromName(ownerKey)`; Google later is `go-<sub>`, a different DO (linking accounts is
+  not designed — *Open questions* 5).
+- **Session cookie** `__Host-jlf_session` = `v1.<ownerKey>.<epoch>.<expSeconds>.<HMAC-SHA256 base64url
+  over the rest, key SESSION_SECRET>`; `HttpOnly; Secure; SameSite=Lax; Path=/` (the `__Host-` prefix
+  forces Secure + `Path=/` + no `Domain`, so a sibling subdomain cannot plant one); 30 days. `Secure`
+  is right here though D-40d dropped it for JLCode: the proxy is always HTTPS, and Chrome/Firefox treat
+  `http://localhost` (`wrangler dev`) as secure. The Worker checks signature and expiry; the DO checks
+  `epoch` against its own on every proxy route it serves (sign-out-everywhere). The cookie authorizes
+  proxy routes only — **never the relay**. Rotating `SESSION_SECRET` signs everyone out.
+- **Machine token** = `jlf1.<ownerKey>.<machineId>.<secret>` (`machineId` 16 random bytes, `secret` 32,
+  base64url). The Worker routes by `ownerKey` with no lookup; the DO compares `SHA-256(secret)` with the
+  machine row's `token_hash` (`crypto.subtle.timingSafeEqual`). **No global table for tokens.** The
+  secret is generated on the machine (§7) and only its hash ever leaves it before pairing completes.
+  **Deviation from D-122 (c)'s wording**, which has the proxy issue the token and keep its hash: here
+  the machine makes the secret and the proxy only ever sees the hash, so the plaintext never crosses the
+  network or sits in the `Pairing` registry waiting for a poll. Same stored artefact, one less exposure.
+- **Relay pass** (Joshua's S1 redirect) = `p1.<ownerKey>.<epoch>.<expSeconds>.<HMAC-SHA256 base64url over
+  "p1|ownerKey|instanceId|epoch|exp", key SESSION_SECRET>` — the instance id is in the MAC, not the
+  pass, so a pass for A fails on B. Stateless: the Worker checks the MAC and expiry and routes by
+  `ownerKey`; the DO checks `epoch` (sign-out-everywhere revokes every pass). **12 h** lifetime. The
+  fleet page mints one (`POST /fleet/instances/:id/pass`, cookie + Origin) **at every iframe mount** —
+  page load, tab switch, return after the 5-minute hidden unmount (§10) — and keeps it in memory only.
+  **An offline instance gets no frame:** selecting it shows a fleet-page placeholder ("offline · last
+  seen …"), mints no pass and mounts nothing; when the selected instance comes online and no frame is
+  mounted, the page mints and mounts then. A frame mounted while online is never remounted when its
+  instance drops and returns — X-05a's bus re-open recovers it. While the in-flight guard is capped
+  (§10, only when configured) the page likewise unmounts the frame and shows "fleet relay paused until
+  HH:MM"; at `resetsAt` + 0–60 s jitter it calls `GET /fleet/state` and, if uncapped, mints and mounts.
+  **What the selected tab shows, in precedence:** signed out → capped (paused) → offline → the mounted
+  frame. Returning from the 5-minute hidden unmount remounts only if the instance is online and the
+  guard not capped.
+  Ten minutes before `exp`, a still-mounted frame gets a thin bar from the fleet page: "this view's pass
+  expires soon — Reload" (no automatic reload: it could drop half-typed text); at `exp` the DO also
+  closes that pass's open SSE relays (§10), the bus's reconnect gets the fixed 403, and the bar reads
+  "this view's pass expired — Reload". Reload mints a pass and reopens the
+  frame at the `?c=` it was opened with (the frame's later moves are not visible to the fleet page,
+  *Open questions* 7). Sign-out-everywhere cuts even open streams (§3). Passes sit in the frame's
+  history and URLs; accepted, since one opens one instance, expires in 12 h, and dies with the epoch.
+- **Who may use a proxy** (coordinator's call, 2026-12-21, pending Joshua's confirmation): a
+  **required** Worker var `ALLOWED_GITHUB_IDS` — a comma list of numeric GitHub ids, or the literal `*` for
+  open sign-up. The OAuth callback checks it **before** `upsertProfile`; an unlisted id gets a fixed `403`
+  page "this proxy is private — your GitHub id is <id>; ask the proxy's owner to add it" (the person's
+  own id, safe to show). The Worker checks it on every route carrying an `ownerKey` (§3), and the fleet
+  page shows the same "private" message on a `403` from `/fleet/state`. As defence in depth, the `Person`
+  DO re-checks its owner's numeric id (`profile.owner_key` minus `gh-`) against `env.ALLOWED_GITHUB_IDS`
+  on `addMachine` and on every relay. **On removal**, the person's next request gets `403`, and what is
+  already open dies naturally: SSE relays at their pass's `exp`; machine sockets are refused at their
+  next connect; and the DO's next liveness alarm closes its `browser` and `inst:` sockets once the owner
+  is no longer listed. **Unset = closed:** the Worker answers every route `503` with a fixed "proxy not
+  configured" page (JSON for non-navigations) rather than defaulting open; the connector treats it as a
+  transient 5xx and keeps retrying, `jlcode fleet pair` prints the body, and the fleet page shows "proxy
+  not configured". `*` is allowed; DEPLOY.md says to set `GUARD_HOURS_PER_DAY` with it (§10, §12).
+- **The only global state** is the `Pairing` registry DO (`idFromName("pairing")`), which holds pending
+  pairings for ≤ 10 minutes: when a CLI starts pairing nobody knows yet whose machine it is.
+
+#### 5. DO SQLite schema (`ctx.storage.sql`)
+
+`Person` (one per owner key):
+
+```sql
+CREATE TABLE profile   (k TEXT PRIMARY KEY, v TEXT NOT NULL);  -- owner_key, login, avatar, epoch, guard_day, guard_ms
+CREATE TABLE machines  (id TEXT PRIMARY KEY, token_hash BLOB NOT NULL, label TEXT NOT NULL,     -- label = hostname at pairing
+                        paired_at INTEGER NOT NULL, paired_from TEXT,                            -- "city, country" from request.cf — no IP
+                        last_seen INTEGER);
+CREATE TABLE instances (id TEXT PRIMARY KEY, machine_id TEXT NOT NULL REFERENCES machines(id) ON DELETE CASCADE,
+                        kind TEXT NOT NULL DEFAULT 'jlcode',      -- 'jlcode' | 'adapter' (X-70)
+                        default_name TEXT NOT NULL,               -- what the connector last sent
+                        name_override TEXT,                       -- set on the fleet page (D-122 f)
+                        first_seen INTEGER NOT NULL, last_seen INTEGER,
+                        status_json TEXT, status_at INTEGER);     -- last §6 summary
+```
+
+**Deviation from D-122 (g)** (which lists only identity, hashed tokens, names and last status): the coarse
+place a machine was paired from (city, country) is kept for revocation context; its IP lives only in the
+10-minute `Pairing` row, shown on the approval page, and is gone with it.
+
+Online-ness is not stored: an instance is online iff a socket tagged `inst:<id>` exists and is live
+(§2: `max(auto-response timestamp, connectedAt)` < 75 s old). **`last_seen` write rule:** on close (clean,
+`1011` or by the alarm) and on each status frame, `instances.last_seen` and `machines.last_seen` are set
+to the socket's liveness time; snapshots compute it for live sockets without writing. An instance id is **bound to the machine that first
+registered it**: another machine claiming it gets `403`, and nothing ever rebinds one (re-pairing makes
+fresh ids, §7 step 6). Limits: 50 machines, 500 instances per person.
+
+`Pairing` (global): `pairings(device_hash TEXT PRIMARY KEY, user_code TEXT UNIQUE NOT NULL, secret_hash
+TEXT NOT NULL, hostname TEXT NOT NULL, place TEXT, created INTEGER, expires INTEGER, last_poll INTEGER,
+state TEXT NOT NULL /* pending|approved|denied */, owner_key TEXT, machine_id TEXT)`; expired rows are
+purged on each call (no alarm).
+
+#### 6. Status summary
+
+Pushed by the connector on connect and on change, **at most one per 2 s per instance** (leading and
+trailing edge), recomputed 250 ms after any `manager.subscribe()` frame (`added`, `removed`, or an
+`event`) and sent only if it differs from the last one sent:
+
+```ts
+type AwaitingKind = "fault" | "approval" | "input" | "compaction" | "continue" | "cap";
+interface StatusFrame {
+  t: "status";
+  kind: "jlcode";               // agent-neutral core ↓ — tabs and badges read only these (X-70)
+  busy: boolean;
+  awaiting: AwaitingKind[];     // one per human-facing demand, highest rank first, ≤ 64; badge = length
+  title: string | null;         // a one-line subtitle for the tab, ≤ 120 chars; JLCode sends null (D-122 (g))
+  lastActivity: number;         // ms epoch of the last change that altered this summary
+  jlcode?: { sessions: number; agents: number; version: string };   // kind-specific extension, optional
+}
+```
+
+Derived from `manager.list()`, mirroring `attentionOf` in `web/src/attention.ts` (minus `idle`) so the
+fleet badge and the tab's own blip agree: per session, `awaitingPersistence` → `fault`; status
+`awaiting-approval` → `approval` (a sub-agent's approvals come to the person, D-88); `awaiting-input`
+unless `asksParent` → `input`; `awaiting-compaction` → `compaction`; `awaiting-continue` → `continue`;
+`capHit !== null` → `cap`. `busy` = any status `running` or `queued`. `sessions` = sessions with no
+`agentInfo.parentSessionId`; `agents` = the rest. **No titles, text or paths leave the machine.** X-05e
+derives "a turn finished" from `busy` true→false with `awaiting` empty.
+
+The DO validates it (§9 *Untrusted text*), stores it in `instances.status_json` and pushes `{t:"instance",
+...one instance}` to `browser` sockets. The roster the fleet page receives on connect, and **again in full
+on any machine or instance-set change** (paired, renamed, revoked, forgotten, an instance first seen,
+online/offline, the guard cap crossed): `{t:"fleet", login, avatar, guard: {capped, resetsAt}, instances: [{id, name, defaultName, kind, machineId, online, lastSeen,
+status}], machines: [{id, label, pairedAt, pairedFrom, lastSeen, online}]}`. Only status changes go as
+deltas; everything else is a fresh snapshot (a person's roster is small, and one shape beats a delta per
+event).
+
+#### 7. Pairing (device-code shape, RFC 8628)
+
+1. `jlcode fleet pair <url>` makes `secret` (32 random bytes) locally and `POST <url>/pair/start
+   {protocol: 1, hostname, secretHash: sha256(secret)}` → `{device_code (32 random bytes), user_code,
+   verification_uri: <url>/pair, expires_in: 600, interval: 5}` — deliberately **no
+   `verification_uri_complete`** (step 3). `user_code` = 8 characters from `BCDFGHJKLMNPQRSTVWXZ` shown `XXXX-XXXX` (RFC
+   8628 §6.1's consonant set, ~34 bits). The registry stores `sha256(device_code)`, the code, the
+   secret hash, hostname, and `place` — **computed by the Worker** (city and country from `request.cf`,
+   the IP from `CF-Connecting-IP`) and passed explicitly to the `Pairing` DO, which also rate-limits on
+   that IP. The IP stays in this 10-minute row; `machines.paired_from` gets city and country only (§5).
+2. The CLI prints the link and the code (to be typed there) and polls `POST /pair/poll {device_code}` every `interval`:
+   `authorization_pending` · `slow_down` (polled early; interval +5 s) · `access_denied` ·
+   `expired_token` (also the answer for an unknown or already-purged `device_code`) · or `{ok: true,
+   ownerKey, login, machineId}` (the row is then deleted).
+3. The person opens `/pair`, signs in if needed (client-side redirect, `next` brings them back), and
+   **types the code** — the page never takes one from the URL, so a link someone sends cannot carry a
+   pre-filled approval (RFC 8628 §5.4 remote phishing). It then shows the machine's hostname, **where
+   the request came from** (`place`) and its age; **Approve** / **Deny**.
+4. Approve: `Pairing.claim(userCode)` atomically moves the row `pending → approving` (a second Approve,
+   or an Approve by someone else, finds it taken) and returns the secret hash and hostname; the Worker
+   makes `machineId`, calls `Person.addMachine({machineId, secretHash, label: hostname, pairedFrom:
+   place})` (idempotent on `machineId`), then `Pairing.markApproved(userCode, ownerKey, machineId)`. If
+   that last step fails (expired meanwhile) the orphan shows as a machine that never connected,
+   revocable like any other. **Deny:** `POST /pair/deny {userCode}` moves the row `pending → denied`; the
+   next poll answers `access_denied` and the row is deleted.
+5. The CLI assembles `jlf1.<ownerKey>.<machineId>.<secret>` and saves it. **Where:** the config store
+   (`src/config/store.ts` `loadConfig`/`saveConfig`, `config.json` under `resolvePaths().configDir`,
+   atomic, chmod 600 — beside the OpenRouter keys), as a new top-level block
+   `Config.fleet?: { url, token, account, pairedAt, instances: Record<absCwd, {id, createdAt}> }`.
+   **`normalize` must carry `fleet` explicitly** — it rebuilds the document field by field, and a block
+   it does not know is silently dropped on the next save (the D-68 trap). Prints the approving account
+   prominently — "Paired with <url> as **<login>**. If that isn't you, run `jlcode fleet unpair` now." —
+   then "Start with `jlcode serve --fleet`."
+6. **Pairing again always makes fresh instance ids** (it clears `fleet.instances`) and, when the new URL
+   equals the old one, first sends a best-effort `POST /machine/unpair` with the old token. A new
+   machine never inherits an old instance id. **`jlcode fleet unpair`**: best-effort
+   `POST /machine/unpair` with the token (the machine leaves the fleet page), then deletes `url`/`token`
+   locally either way; offline, it says "removed here — revoke it on the fleet page too". **`jlcode
+   fleet`** with no subcommand prints url, account, machine id and this workspace's instance id.
+
+#### 8. Connector lifecycle (X-05b)
+
+- **Flags.** `serve --fleet` (no value, **(J)**) and `--name <text>`. `--fleet` without a pairing exits 1
+  ("not paired — run `jlcode fleet pair <url>`"): an explicit request that cannot be honoured fails
+  loudly, as D-56 treats an explicit port. An unreachable proxy is not fatal: the instance serves
+  locally and keeps trying.
+- **Identity.** Instance id = 16 random bytes base64url, made at the first `serve --fleet` in a
+  workspace and kept in `fleet.instances[cwd]` (`cwd` keyed as `folderBindings` is). Default name
+  `<hostname up to the first dot> · <basename(cwd)>`; `--name` replaces it for that launch. The proxy's
+  override, when set, wins on the fleet page.
+- **Where it plugs in.** `src/fleet/connector.ts` · `startConnector({app, manager, fleet, name,
+  version, log})`, called in `runServe` after `startNodeServer` succeeds, with the `app` and `manager`
+  that `createServer` returns. `createShutdown`'s `flush` closes it first (so `/shutdown` relayed through
+  the proxy also tears the socket down cleanly).
+- **Dispatch.** Each `req` becomes `new Request("http://fleet.local" + path, {method, headers, body,
+  signal})` answered by **`app.fetch(request, {[RELAYED]: true})`** — in-process, no socket hop.
+  `RELAYED` is a `Symbol` exported from `src/server/auth.ts`; only in-process code can produce it.
+- **A `serve` bound outward with a password (D-40): relayed requests skip the password guard.** The
+  guard's middleware passes when `c.env?.[RELAYED] === true`. The proxy has authenticated the person
+  and the machine token the socket; asking for the instance password inside the iframe would be a second
+  login per instance with a cookie path that means nothing under the proxy. Direct requests are guarded
+  exactly as before (the Node adapter calls `app.fetch(req)` with no env).
+- **Cancel.** `cancel` → `reader.cancel()` on the response body + abort the request's controller;
+  Hono's `StreamingApi` turns the reader cancel into `stream.onAbort`, which unsubscribes from the
+  manager (the same path `node-adapter.ts` uses on `res.on("close")`). Socket loss cancels every
+  in-flight request the same way.
+- **Reconnect.** Backoff 1 s doubling to 60 s, ±20 % jitter, reset once a connection has stayed up
+  60 s; a successful connect resets it. Stop (no retry) on `401`, `403`, `426` and close `4001`. `409`
+  is a **slow retry**: every 60 s ±20 % jitter.
+- **Reconnecting after a blip** (half-open TCP, Wi-Fi change, pong timeout): the same process sends the
+  same `X-JLCode-Process` nonce, so the DO **replaces** its old socket (closing it `4008`) instead of
+  refusing — whatever that socket's liveness says.
+- **Two `serve`s of one workspace** share an instance id but not a nonce. The DO answers the second
+  `409` while the first's socket is live (§2); a first socket that is no longer live is closed `1011` (§2)
+  and replaced. The refused process prints once "another serve of this workspace is on the fleet — this
+  one is local for now", serves locally, and retries every 60 s, so it joins once the first exits.
+  A `serve` restarted within 75 s of a `kill -9` is that same case: it gets on within ~75 s plus one retry.
+  (Locally both run, D-56.)
+- **Console** (stderr, state changes only, never per request): banner line `fleet: <url> as "<name>"
+  (instance <first 8 of id>)`; `fleet: connected`; `fleet: connection lost — retrying` once per outage
+  plus every 5 min while down with the last error; the duplicate line (above) once, not per retry; and
+  one line per terminal refusal: revoked ("this machine was revoked on the fleet page — serving locally;
+  pair again with `jlcode fleet pair <url>`"), version ("the proxy speaks fleet protocol <list> — update
+  JLCode or the proxy"), instance bound elsewhere.
+
+#### 9. Security: instance content never runs on the proxy origin
+
+- **The rule (Joshua, 2026-12-20, *Settled* S1): a device cannot send commands to other devices — only
+  a person signed in to the fleet page can.** The danger was never the machine socket; it was an
+  instance's page running on the proxy origin with the person's ambient cookie, where a hostile
+  machine's page could drive every other instance. Two mechanisms close it:
+  1. **Sandboxed content.** Every relay response carries `CSP: sandbox …` without `allow-same-origin`
+     (§2 *Headers*), set by the DO from the response, so it holds when a relay URL is opened top-level
+     or in a popup, not only in the fleet's iframe (which carries the matching `sandbox` attribute too).
+     An instance's page has an opaque origin: it cannot script the fleet page or a sibling frame, and
+     cannot read the proxy's cookies or storage.
+  2. **The relay never honours the cookie.** Relay authority is the per-instance **pass** in the path
+     (§4); a pass opens one instance. The cookie only authorizes proxy routes, and those refuse an
+     `Origin` of `null` (below), which is what a sandboxed page sends.
+- **What a hostile paired machine can still do:** show anything **inside its own frame** — a phishing UI
+  in its tab — and receive whatever the person types there. Not touch other machines. Plus the accepted
+  residual of *Settled* S1 (a stolen token impersonating its machine's instance while that is offline).
+- **Pairing:** the code is **typed** on the approval page, never approved from a pre-filled link (§7
+  step 3); the page shows where the request came from; the CLI names the approving account. The fleet
+  page's machine list shows "paired <date> from <place>" — information, not a gate.
+- **Untrusted text.** Everything a machine supplies is validated by the DO on receipt: `label`/hostname
+  and name ≤ 80 chars, `title` ≤ 120, version ≤ 32, `place` computed by the proxy, never sent; control
+  characters and bidi overrides (U+202A–202E, U+2066–2069) stripped; `kind` and every `awaiting` entry
+  from closed enums; `awaiting` ≤ 64 entries. A malformed status frame is dropped (the socket stays).
+  The fleet page, `pair.html` and the proxy's offline/403 pages render these values **as text only**
+  (React text nodes / `textContent`; never `innerHTML` or `dangerouslySetInnerHTML`); `/fleet/state` and
+  `/pair/info` are `application/json` with `nosniff`.
+- **CSRF.** Every non-`GET`/`HEAD` request to a proxy route must carry an `Origin` equal to the proxy's
+  origin, else `403`, checked in the Worker — so `Origin: null` (a sandboxed page, a form it submits)
+  is refused. `SameSite=Lax` on the session cookie is the second layer. WebSocket upgrades carrying
+  cookie authority (`/fleet/ws`) get the same check. Exempt: `/i/*` (the pass is a bearer credential an
+  attacker cannot know, and sandboxed pages legitimately send `Origin: null`), `/pair/start`,
+  `/pair/poll`, `/machine/*` (a CLI sends no `Origin`; the token is the authority).
+- **Clickjacking.** Proxy pages, static ones included (`proxy/public/_headers`, §3):
+  `Content-Security-Policy: frame-ancestors 'none'` + `X-Frame-Options: DENY`. Relay responses:
+  `frame-ancestors <proxy origin>` (the fleet page frames them). The iframe carries
+  `sandbox="allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads
+  allow-modals"` and `allow="clipboard-write; autoplay"` (copy buttons, X-18; the blip, X-26).
+- **OAuth.** `state` is 32 random bytes in an HttpOnly cookie, compared on callback; `next` is a
+  same-origin path only (one leading `/`, never `//` or `/\`). The `__Host-jlf_oauth` cookie carries `Path=/`. No PKCE (GitHub OAuth apps don't need it; `arctic`'s `GitHub` omits it).
+- **Tokens.** Machine token in `config.json` (chmod 600, same protection as the OpenRouter keys);
+  proxy keeps `SHA-256` of the secret only; a revoked machine's sockets are closed at once. Session
+  cookie HttpOnly, proxy routes only. Passes: in URLs by design, `no-referrer`, 12 h, epoch-revocable. Secrets (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET`) are Worker
+  secrets, never in `wrangler.jsonc`.
+- **A relayed request reaching JLCode is authenticated** (§8, `RELAYED`) and can do anything a
+  local browser can, `/shutdown` included (D-122 (h)) — which is why only a pass, minted for a signed-in
+  person, gets one there.
+
+#### 10. Free-tier budget
+
+Figures from D-122 (l): 100,000 DO requests/day, 13,000 GB-s/day, incoming WS messages 20:1, 10 ms
+Worker CPU. Also counted: **100,000 Worker requests/day** (Workers Free; static assets excluded).
+Realistic heavy day for Joshua: 3 machines, 6 instances connected 24 h, 8 h watched through the fleet,
+the watched agent streaming 25 % of that time (worst case 100 %).
+
+| Item | Arithmetic | Per day |
+| --- | --- | --- |
+| Relayed browser requests | ~30 page loads × ~12 + ~400 actions ≈ 800, each 1 Worker + 1 DO request | 800 W + 800 DO |
+| SSE frames while streaming | 8 h × 3,600 × 25 % × 20 frames/s = 144,000 ÷ 20 | 7,200 DO (worst 28,800) |
+| SSE keepalives while idle | 8 h × 75 % × 2.4/min ≈ 860 ÷ 20 | ~45 |
+| Status frames | 6 instances × ~300 changes ÷ 20 | ~90 |
+| Pings | auto-responses: expected unbilled; worst case 6 × 2,880 ÷ 20 | 0 (worst ≈ 864) |
+| Reconnects, fleet page loads, `/fleet/state`, pass mints | ~300 | 300 W + 300 DO |
+| CORS preflights (§3; answered by the Worker, no DO) | ~400 POSTs | 400 W |
+| Post-`exp` retries (§4) | a visible frame left past its pass: its bus retries every 30 s into the Worker's `403` (no DO) | ≤ 2,880 W per such frame |
+| Bus retries while capped (§10 guard, roster socket down so the page has not unmounted the frame) | every 30 s into the DO's `503` | ≤ 2,880 DO per such frame |
+| **Requests** | | **≈ 9,800 DO with the alarm row below (worst ≈ 32,340); ≈ 1,500 Worker (+ ≤ 2,880 per expired visible frame)** |
+| Duration while watched | the iframe's `/events` keeps the DO awake: 8 h × 3,600 s × 0.125 GB | 3,600 GB-s |
+| Duration with a turn pending, nobody watching | a pending `POST /chat`/`approve`/… holds the DO in `fetch` until the turn ends (§2). Joshua's phone pattern — send a long turn, lock the phone — ≈ 8 h/day of pending turns outside watched time, counted additively (pessimistic: overlap with watching is free) | 3,600 GB-s |
+| Wakes for status frames | 1,800 wakes × the handler's time (≪ 1 s); idle hibernation-eligible time is not billed | < 50 GB-s |
+| Liveness alarm (§2) | 1,440 wakes/day/person × ≪ 1 s; each alarm is also one DO request | < 50 GB-s; +1,440 DO requests |
+| **Duration** | | **≈ 7,300 GB-s (56 % of 13,000)** |
+
+Design rules that keep it there: hibernating machine **and** browser roster sockets (idle = free);
+**one live iframe at a time** (switching tabs unmounts the previous instance's page); the fleet page
+**unmounts the iframe after 5 min hidden** (`visibilitychange`) and remounts on return — a desktop tab
+left open overnight would otherwise cost 10,800 GB-s alone; 50 ms coalescing; status debounced to one
+per 2 s and only on change; the Worker never touches bodies. **Every relayed SSE stream ends at its
+pass's `exp`** (a per-stream `setTimeout`; the DO is awake while a stream is open): the DO closes it, the
+reconnect gets `403`, and the fleet page's "expired — Reload" bar explains it (§4) — so a visible tab
+overnight costs at most 12 h, not 24.
+
+**D-122 (l)'s "duration ≈ hours watched" is refined to "duration ≈ hours with a relayed request in
+flight"**, since a pending turn (§2) bills like a watched stream. **One person cannot exhaust the plan:**
+their union is at most 24 h × 450 GB-s/h (0.125 GB × 3,600 s) = 10,800 GB-s/day < 13,000, so **a proxy
+limited to one person** (`ALLOWED_GITHUB_IDS`, §4) needs no cap — and a 16 h cap would trip this table's own heavy day (8 h watched + 8 h pending,
+disjoint). **In-flight guard — a fair-share knob for shared proxies, off by default** (`GUARD_HOURS_PER_DAY`
+unset = no cap, and then nothing is measured or persisted and `guard` is `{capped: false, resetsAt:
+null}`; when set, size it ≈ 28 ÷ the number of heavy users among the ids allowed, §12). When set, the
+`Person` DO measures what is
+billed — wall time with **at least one relayed request in flight, of any content type**, as a union (two
+devices watching at once count once, as billing does), per UTC day, **in memory**: the clock runs from the
+first in-flight request to the last one's end, and is advanced on every flushed frame or keepalive, at
+each request's end, and by the liveness alarm (to now, before it persists and checks the cap — otherwise a
+lone pending `POST /chat` would only be counted at its end). The DO is awake while anything is in flight,
+so memory is safe. Time on either side of 00:00 UTC is split between the two days (on a day change the
+counter resets and the remainder counts toward the new day). The `Person` **constructor** loads
+`guard_day`/`guard_ms` from `profile` with synchronous `ctx.storage.sql`, so a freshly woken DO knows its
+state before any request. It is **persisted** on the liveness alarm (which always runs while a relay is in flight,
+since a relay needs an `inst:` socket), and when the last in-flight request ends — never per frame, which
+would be ≈ 144,000 rows written/day (576,000 worst) against the free plan's 100,000. **At the cap** the DO
+errors every open relay (SSE and pending turns alike — a turn itself runs on, on the machine) and answers
+**every new relayed request `503` before any `req` frame is sent** (an HTML page for navigations, JSON
+otherwise — the same shapes as the offline `502`), so no new turn can start and then fail under the person
+(`App.tsx`'s `promotePeek` keeps the text but drops the `sessionId` on error, inviting a duplicate turn —
+the reason §2 has no response timeout). The `{t:"fleet"}` snapshot and `/fleet/state` carry `guard:
+{capped, resetsAt}`, computed on every snapshot, `/fleet/state` and relay as `capped = cap set &&
+guard_day == today (UTC) && guard_ms ≥ cap`, `resetsAt` = the next 00:00 UTC; it is pushed when the cap is
+crossed. The fleet page then unmounts the frame and shows a placeholder like the offline one: "fleet
+relay paused until HH:MM (daily free-plan budget)". **The DO pushes nothing at midnight** — the fleet
+page owns the way out (§4: at `resetsAt` + jitter it re-reads `/fleet/state`). A shared proxy
+with several heavy users can still exhaust the account's duration without the knob, which D-122 (l)
+already accepts (self-hosters get their own).
+
+**Note for Joshua (later, not now):** if he shares his proxy with N heavy users, each is capped ≈ 28 ÷ N
+h/day — accept that, share only with light users, or move to Workers Paid.
+
+#### 11. Testing, per slice, with no network and no paid tier
+
+- **X-05a** (root, Tier-0): §1's source scan + the prefix-proxy walk; the bus re-open (backoff with fake
+  timers; `502` then `200` through the proxy); an `/assets/` miss → `404`, not `index.html`; `CSP:
+  sandbox` on file and attachment responses; `: keepalive` after 25 s idle (fake timers);
+  `renderMarkdown` strips `download` and forces `target="_blank"`; a throwing `replaceState` is caught;
+  the login page's `root` at depth 0 and depth 2. `peek up --prefix /x/y/` and a VISUAL-LOG entry with
+  zero recorded escapes.
+- **X-05b** (root, Tier-0): a **fake relay** in-test — a `ws` `WebSocketServer` speaking
+  `src/fleet/protocol.ts` — against a real `createServer` app under `JLCODE_FAKE_LLM`, temp
+  `JLCODE_CONFIG_DIR`/`JLCODE_DATA_DIR`: request round trip; SSE through the relay with ≤ 20 frames/s
+  and correct reassembly; a > 1 MiB body chunked and paused by credit; `cancel` → the manager's listener
+  count drops back; status pushed on an approval pause and debounced; backoff and every stop condition
+  (401/403/426/4001 stop; 409 slow-retries; a blip reconnects with the same `X-JLCode-Process` nonce); the relayed request passes an outward-auth app's guard while a direct one
+  gets 401; `fleet pair`/`unpair` against a fake pairing endpoint (a Hono app in the test), including
+  `slow_down` and `expired_token`, and that `fleet` survives a `loadConfig`/`saveConfig` round trip.
+  Codec unit tests live here too, since the codec is root code.
+- **X-05c** (`proxy/`, local Workers runtime): **`@cloudflare/vitest-plugin`** (1.13, peer `vitest`
+  ^4.1 — the ROADMAP's `@cloudflare/vitest-pool-workers` was **renamed to it and deprecated** in 2026).
+  Tests run inside `workerd` through Miniflare: routes via the `exports.default`/`SELF` fetcher, DO
+  internals via `runInDurableObject`, GitHub mocked with **`@msw/cloudflare`** (the outbound-mocking route the vitest-plugin 1.x migration guide names), a fake
+  connector made by `fetch(…/machine/connect, {headers: {Upgrade: "websocket", …}})` and
+  `response.webSocket.accept()` in the test. Must cover: two people never see each other's machines
+  (roster and relay); a revoked token gets 401 and its live socket 4001; a dropped browser (cancel the
+  relayed body) yields a `cancel` frame; the no-pull backstop (60 s);
+  same-nonce reconnect replaces (4008), other-nonce gets 409; a fresh socket counts as live before its
+  first ping; a typed code approves and no URL parameter does; **S1:** a top-level load of a relay URL
+  carries the `CSP: sandbox` header (no `allow-same-origin`) on documents, JSON and SSE alike; `/i/<id>/`
+  without a pass → 403; a pass for instance A is refused on instance B; a pass from an old epoch is
+  refused; the person cookie alone never relays; `OPTIONS` preflight answered with CORS headers;
+  `Origin: null` refused on proxy routes; a `<script>` hostname and an overlong / bidi-laden name come
+  back sanitized and as JSON; a malformed status frame is dropped; a machine-sent `Clear-Site-Data`,
+  `NEL`, `Report-To` or `Set-Cookie` never reaches the browser while `content-type`/`content-disposition`
+  /CSP do; sign-out-everywhere closes `browser` sockets and errors older-epoch relay streams; pass failures
+  are all `403`, bad tokens/cookies `401`; dead sockets: a non-live socket is treated as absent (`502`,
+  closed `1011`, snapshot pushed); the liveness-gated head check closes a non-live socket after 60 s
+  without `res` (→ `502`) but a live one's slow response (a 3-minute `POST /chat`) completes normally;
+  the liveness alarm is armed on accept, closes a silent socket, persists the in-flight guard count, and is not
+  re-armed once no `inst:` socket is open and live; **the in-flight guard**: a pending `POST /chat`
+  counts (the alarm advances its clock), two overlapping relays count once (union), time across UTC
+  midnight is split, the count is loaded in the constructor and reset on a new day, it persists on the
+  alarm and when the last in-flight request ends (never per frame), unset means no cap and nothing
+  written, a capped DO reports `capped: true` in `/fleet/state` after a fresh instance, the pass route
+  answers `503` while capped, and with the var set explicitly: at the cap every open relay is errored,
+  every new relay gets `503` with **no `req` frame** sent, and the snapshot carries `guard.capped`; an SSE relay ends at its pass's `exp`;
+  `/auth/dev` refused unless `DEV_SIGNIN === "1"` **and** the host is localhost (security-critical), and
+  refused for an id not in `ALLOWED_GITHUB_IDS`;
+  `ALLOWED_GITHUB_IDS`: an unlisted id → `403` with **no DO created**, removing an id cuts that person's
+  relay and `addMachine`, an unset var refuses every route, `*` admits anyone; `/pair/start`'s per-IP
+  rate limit;
+  OAuth `next` same-origin only (`//x`, `/\x` → `/`) and a `state` mismatch refused; `GET /i/:id/:pass`
+  → `308` keeping the query; an instance id bound to another machine → `403`; `426` with
+  `{"supported":[1]}`; a body over 32 MiB → `413`; `DELETE /fleet/instances/:id` on an online instance →
+  `409`; the `/pair/info` rate limit; `/pair/deny` → the poll's `access_denied`; `__Host-` cookie
+  attributes (`Secure`, `Path=/`, no `Domain`, `HttpOnly`, `SameSite=Lax`); the 50/500 limits; the Origin check; the cookie never reaches
+  the fake connector; `set-cookie` stripped; credit honoured; `machines.paired_from` holds no IP.
+  Hibernation itself
+  may not be faithfully simulated (*Open questions* 3) — the tests assert behaviour that holds with or
+  without eviction (no per-request state outside the in-flight map; status survives a fresh DO instance).
+- **X-05d** (`proxy/`, peek): `wrangler dev` (local mode, no Cloudflare login) with `DEV_SIGNIN=1` and
+  `ALLOWED_GITHUB_IDS=<the dev id>` in `.dev.vars` (`/auth/dev` applies the allowlist); a real `jlcode serve --fleet --name …` (fake LLM, temp config/data dirs) paired through
+  `/auth/dev` + the approval page; `peek shot --url http://localhost:8787/` on desktop and phone
+  viewports; VISUAL-LOG entry. The peek must confirm JLCode **inside the sandboxed frame**: the page
+  loads (module scripts and the `mermaid` chunk over CORS), `/events` streams, a POST works (preflight),
+  `confirm` in the model manager, a copy button, an attachment opening in a popup, `replaceState`
+  (§1); **offline → online recovery of `/events`**: stop the `serve`, see "disconnected", start it again,
+  and the frame's bus re-opens by itself (the fleet page does **not** remount a frame when its instance
+  returns); an **offline instance selected** shows the placeholder, then `serve` starts and the frame
+  appears by itself; the roster socket reconnects after a proxy restart and, signed out elsewhere,
+  falls back to "Sign in with GitHub"; with a tiny `GUARD_HOURS_PER_DAY`, the paused placeholder
+  appears and remounts by itself after `resetsAt`; machine-sent `Clear-Site-Data`/`NEL` stripped (response headers in DevTools); the same checks
+  in Firefox and Safari where available, recorded in VISUAL-LOG (Chromium was pre-verified in R3). Plus vitest-plugin tests for the page's pure logic (tab/badge state from
+  roster frames, the hidden-unmount timer, the roster socket's reconnect + `/fleet/state` 401 path, the
+  offline placeholder → mount on online) as plain Tier-0-style tests inside `proxy/`.
+- **Hooking into `npm test`: deliberately not.** `proxy/` has its own `package.json`, its own
+  `node_modules` and a native `workerd`; pulling that into every root `npm test` would tax every slice
+  that never touches the proxy. Root gets a script `test:proxy` = `npm --prefix proxy test`; installing is a
+  separate `npm --prefix proxy ci`, run once and again only when `proxy/package-lock.json` changes
+  (not on every test run). **X-05c/X-05d commit only when both `npm run build && npm test` and `npm run
+  test:proxy` are green**; TESTING.md gains that line when X-05c lands. Root `tsconfig` (`include:
+  ["src"]`) and `vitest.config.ts` (`test/**`) already exclude `proxy/`; `package.json` `files:
+  ["dist"]` already keeps it out of the npx package.
+
+#### 12. Deploy checklist (Joshua's later step; X-05c writes it out as `proxy/DEPLOY.md`)
+
+1. `npm --prefix proxy ci`; `npx wrangler login`.
+2. GitHub → Settings → Developer settings → **OAuth Apps** → New: homepage `https://<worker>.<account>.workers.dev`
+   (or the custom domain), callback **`https://<host>/auth/github/callback`**.
+3. `wrangler secret put GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `SESSION_SECRET` (`openssl rand
+   -base64 32`). Set **`ALLOWED_GITHUB_IDS`** in `wrangler.jsonc` `vars` — your numeric GitHub id
+   (`https://api.github.com/users/<login>` → `id`), comma-separated for others; unset, the proxy refuses
+   everyone; `*` opens sign-up to any GitHub account (then set `GUARD_HOURS_PER_DAY`, step 7). Never set
+   `DEV_SIGNIN`.
+4. `npx wrangler deploy` (the DO migration — `new_sqlite_classes: ["Person", "Pairing"]` — ships in
+   `wrangler.jsonc`).
+5. Optional custom domain (Workers → Settings → Domains); if added, update the OAuth app's URLs.
+6. On each machine: `jlcode fleet pair https://<host>`, then `jlcode serve --fleet`.
+7. Watch the free-plan usage page for the first week against §10. A proxy whose `ALLOWED_GITHUB_IDS`
+   lists one person needs no `GUARD_HOURS_PER_DAY` (one person cannot exceed the plan, §10). Sharing it
+   (several ids, or `*`): set `GUARD_HOURS_PER_DAY ≈ 28 ÷ <number of heavy users>` (`wrangler.jsonc`
+   `vars`), and revisit it against that week's usage.
+
+#### 13. Forward constraint: adapters (X-70)
+
+Joshua (2026-12-20, mid-design): later, the fleet should also show **other** agents in a limited
+compatibility mode — first Codex as a VS Code extension inside code-server in Chrome, through JS
+injected into that page (pasted or a userscript) that reads the transcript and status from the DOM and
+types input into its box. Not built in X-05; X-05 must not rule it out:
+
+- (a) An instance has a **`kind`**: the `instances.kind` column and `StatusFrame.kind` (`jlcode` now,
+  `adapter` later, with the agent named in the status's extension).
+- (b) The status summary's core (`busy`, `awaiting`, `title`, `lastActivity`) is agent-neutral; JLCode
+  detail sits in the optional `jlcode` extension. Fleet tabs and badges read only the core.
+- (c) The connection leaves room for a second type: an adapter would connect to a separate endpoint
+  (e.g. `/adapter/connect`) with its own version string (e.g. `X-JLCode-Fleet: adapter-1`) and speak
+  plain messages — `status`, transcript append, input — instead of the HTTP relay. Both sides ignore
+  unknown `t` values (§2), and the DO routes by the socket's attachment `kind`.
+- (d) The fleet page's frame area is a component that picks its renderer by `kind`: the iframe for
+  `jlcode`, later a minimal built-in chat view (transcript + input box) for `adapter`. A built-in view
+  renders text the proxy relays, never the adapter's HTML, so it adds no script to the proxy origin (§9).
+- (e) Notes for its design: the credential lives inside a page script, so it wants a **narrower,
+  adapter-scoped token** (one instance, adapter endpoint only, separately revocable) rather than a
+  machine token; transcript text **may pass through the proxy but is never stored** (Joshua, 2026-12-20:
+  D-122 (g) read as "relay, not storage" — at most an in-memory buffer while a viewer is attached;
+  *Settled* S2); and the
+  host page's CSP `connect-src` may block a WebSocket to the proxy — a userscript extension (e.g.
+  Tampermonkey's `GM_xmlhttpRequest`/its own context) is the workaround.
+
+#### Settled 2026-12-20 (were open)
+
+- **S1 — instance content never runs on the proxy origin (Joshua, 2026-12-20; supersedes the coordinator's
+  earlier "one trust domain + new-machine confirm").** D-122 (c) says a stolen machine token "cannot show
+  anything"; with instance pages on the proxy origin it could — a fleet foothold (a stolen token, or a
+  phished Approve, RFC 8628 §5.4) would run script with the person's cookie and drive every other
+  instance (`POST /chat`, approvals off, `/shutdown`): code execution on every paired machine. Joshua
+  rejected per-machine subdomains ("way too involved") and asked for a protocol-level fix — "a device
+  can't send commands to other devices; you have to log into the web portal as a person to send
+  commands". Resolved by §9: sandboxed relay responses (opaque origin, enforced by header) and relay
+  authority by per-instance pass, never the cookie. A hostile machine's reach is now **its own frame**.
+  Kept: the typed pairing code. Dropped as no longer a security control: the `machines.trusted` gate,
+  the confirm dialog and its route. **Accepted residual (coordinator, with this redesign):** a stolen
+  token from a paired machine can impersonate that machine's instance while the real one is offline;
+  the response is revoke, and the warning sign is the real machine's `409` line when it comes back.
+- **S2 — adapter transcript text (Joshua).** It may pass through the proxy, never stored: consistent
+  with D-122 (g) as "relay, not storage" (§13 (e)).
+
+#### Open questions / risks (with recommendations)
+
+1. **Idle streams through Cloudflare.** Whether a long-lived streamed response from a DO via a Worker
+   is cut when idle is not documented clearly; the 25 s SSE keepalive should cover it. If it is cut
+   mid-stream the browser's own `EventSource` retry reconnects (JLCode recovers via the roster frame); an
+   HTTP error on reconnect (e.g. a `502` while the instance is offline) is **not** retried by the browser,
+   which is what X-05a's bus re-open (§1) is for. Verify on the first real deploy.
+2. **Browser disconnect propagation Worker → DO.** v1 relies on the relay stream's `cancel()` (§3
+   *Disconnects*) plus the 60 s no-pull backstop (a keepalive would not help: it only queues in the
+   credit window). Pre-head drops (a browser leaving a pending turn) are accepted and bounded only by
+   §10's in-flight guard. Add `request.signal` forwarding (it needs `request_signal_passthrough` and
+   `enable_abortsignal_rpc`) if X-05c finds `cancel()` does not fire in `workerd`, or — once
+   `enable_abortsignal_rpc` is the default (2027-01-12) — if the duration budget is pressed.
+3. **Hibernation fidelity in tests.** `@cloudflare/vitest-plugin` may not evict DOs the way production
+   does; the design keeps no state that eviction could lose, and the deploy checklist's first-week watch
+   is the real check. Recommend not building a hibernation simulator.
+4. **Billing details not in D-122 (l):** §10 takes auto-responded pings as unbilled (worst case ≈ 864
+   requests/day if not) and idle hibernation-eligible time as unbilled for duration. Recommend
+   confirming both against Cloudflare's pricing page at deploy. **DO SQLite writes** (free plan:
+   100,000 rows written/day), per person: status frames ≈ 1,800 × 2 rows (`instances` +
+   `machines.last_seen`) = 3,600; closes ≈ 200 × 2 = 400; `setAlarm()` (bills one row) ≤ 1,440; the
+   in-flight guard (`profile` is key/value, so each persist writes `guard_day` + `guard_ms`) ≤ 2 × 1,440
+   = 2,880, plus 2 per time the last relay ends (**only when `GUARD_HOURS_PER_DAY` is set**); pairing, renames, profile upserts ≈ tens — **≈ 8,400
+   rows/day, 8 % of the allowance**.
+5. **Google sign-in later** gives a second owner key and a second, empty DO; account linking is not
+   designed. Recommend: if Google comes, link at sign-in by an explicit "add Google to this account"
+   flow storing an alias row, not by matching emails.
+6. **Prefs don't persist under the fleet.** `localStorage` throws in the sandboxed frame, so rail sizes
+   and toggles reset on each load there (§1). Recommend accepting; if it grates, the fleet page could
+   hold them, which again means a `postMessage` channel (Joshua's call, as 7).
+7. **History-link mirroring is one way.** The sandboxed frame is cross-origin to the fleet page, so the
+   fleet URL carries `?i=` (and a `?c=` it was opened with) but not a conversation the person moved to
+   inside the frame. Recommend living with it; a `postMessage` from JLCode would contradict D-122 (i)
+   ("JLCode's own page gains nothing for the proxy") and is Joshua's call if he misses it.
+8. **`'self'` in a sandboxed document's CSP.** If X-44 later gives JLCode `img-src 'self'`, under the fleet that
+   policy applies to an opaque-origin document; CSP3 takes `'self'` from the response URL, but browsers have
+   differed. Recommend X-44's peek include a fleet peek (attachments and `file_url` images still render).
 
 ## Proposed (Claude's recommendation, pending Joshua)
 

@@ -546,7 +546,8 @@ JLCode **dials out** to it; nothing on a machine is exposed to the internet.
 - **The proxy stores no conversation content** — only identity, hashed machine tokens, names and
   last status.
 - **Free plan.** The design must fit Cloudflare's Workers Free plan: hibernating machine sockets,
-  streams only while someone is watching, batched events, chunked large bodies (D-122 (l)).
+  streams only while someone is watching, batched events, chunked large bodies (D-122 (l); refined in
+  DECISIONS "X-05 — fleet proxy: settled design" §10: duration ≈ hours with a relayed request in flight).
 
 Constraints this puts on the main app (respect them now):
 
