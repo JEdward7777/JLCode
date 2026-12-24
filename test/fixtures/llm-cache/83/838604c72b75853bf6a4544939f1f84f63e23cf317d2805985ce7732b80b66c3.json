@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_lFgammLa1lqa5c4U2BOZOJHO","type":"function","function":{"name":"set_agent_mode","arguments":"{\"to\":\"agent-1\",\"mode\":\"code\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":2376,"completionTokens":21,"totalTokens":2397,"cachedTokens":2176,"cacheWriteTokens":0,"costUsd":0.0002058}}

@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_9G8VpryfRlAE3uuTBWhI9yHY","type":"function","function":{"name":"send_message","arguments":"{\"to\":\"parent\",\"text\":\"The color of the project is GREEN.\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1346,"completionTokens":25,"totalTokens":1371,"cachedTokens":1280,"cacheWriteTokens":0,"costUsd":0.0001209}}

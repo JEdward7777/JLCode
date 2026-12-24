@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_bxAphyuH0yQvLMsgJDYWchT9","type":"function","function":{"name":"send_message","arguments":"{\"to\":\"parent\",\"text\":\"PINEAPPLE\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1030,"completionTokens":20,"totalTokens":1050,"cachedTokens":0,"cacheWriteTokens":0,"costUsd":0.0001665}}

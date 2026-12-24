@@ -1,0 +1,1 @@
+{"text":"The sub-agent \"agent-1\" has been closed.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1636,"completionTokens":13,"totalTokens":1649,"cachedTokens":1536,"cacheWriteTokens":0,"costUsd":0.000138}}

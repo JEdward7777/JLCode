@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_r2g8TZoD0z0LCN9ESW1JzPHc","type":"function","function":{"name":"close_agent","arguments":"{\"name\":\"agent-1\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1592,"completionTokens":16,"totalTokens":1608,"cachedTokens":1536,"cacheWriteTokens":0,"costUsd":0.0001332}}

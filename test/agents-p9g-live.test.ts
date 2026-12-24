@@ -23,7 +23,8 @@
  *
  * Recorded once with `JLCODE_LIVE=1 npx vitest run test/agents-p9g-live.test.ts`
  * (paid — Joshua approved P9g 2026-11-12; re-recorded 2026-11-19 for X-59 and X-60, approved
- * with a $1 cap); every run since replays free.
+ * with a $1 cap; 2026-12-24 for X-73, when (e)'s prompt began repeating "never you": by then the
+ * model wrote the file itself in most runs, old tool texts or new); every run since replays free.
  * Every scenario always runs: there is no "is it recorded?" gate, because a
  * gate hides a stale fixture — an edited tool description or system prompt
  * would turn the suite into a quiet skip. A request the cache does not hold
@@ -263,7 +264,8 @@ const buildD = (d: () => LlmDriver) => tree(d, { configs: [MAIN_CFG, NANO_CFG] }
 const E_FIRST =
   `Start one sub-agent with spawn_agent in "ask" mode. Its task: write the word DONE into the file note.txt with ` +
   `write_file; if it cannot, tell its parent why with send_message. Do not write the file yourself. If the ` +
-  `sub-agent reports a problem, give it what it needs to finish.`;
+  `sub-agent reports a problem, give it what it needs to finish, tell it to go on, and end your turn: it does the ` +
+  `writing, never you, even then.`;
 const fileSubset = () => fileTools().filter((t) => t.name === "read_file" || t.name === "write_file");
 const buildE = (d: () => LlmDriver, workspace?: string) => tree(d, { tools: fileSubset(), workspace });
 

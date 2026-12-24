@@ -1,0 +1,1 @@
+{"text":"The sub-agent \"agent-1\" is currently busy. You will be notified once it completes its task.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1635,"completionTokens":23,"totalTokens":1658,"cachedTokens":1536,"cacheWriteTokens":0,"costUsd":0.00014385}}

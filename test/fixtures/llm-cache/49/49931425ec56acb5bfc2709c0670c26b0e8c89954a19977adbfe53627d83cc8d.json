@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_BriFx31pT4iNYkkw6Hmcz13W","type":"function","function":{"name":"wake_agents","arguments":"{}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1582,"completionTokens":11,"totalTokens":1593,"cachedTokens":1408,"cacheWriteTokens":0,"costUsd":0.0001383}}

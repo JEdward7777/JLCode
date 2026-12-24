@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_JeVL1R2bhTWkJXCoS87cMAkL","type":"function","function":{"name":"send_message","arguments":"{\"to\":\"agent-1\",\"text\":\"The secret word is PINEAPPLE.\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1106,"completionTokens":27,"totalTokens":1133,"cachedTokens":1024,"cacheWriteTokens":0,"costUsd":0.0001053}}

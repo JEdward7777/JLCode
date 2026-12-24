@@ -367,9 +367,15 @@ if it isn't a non-empty object.
 The model can hand work to **sub-agents**: other agents that run in the
 background, in the same workspace, with the same permissions. They can use the
 same model or another config on the **same key**. A sub-agent's approvals come
-to you, never to the agent that started it. The parent learns when a child goes
-quiet, and the two talk by message. Stop or close a thread and everything it
-started stops with it. Its spend counts toward the thread's spend cap.
+to you, never to the agent that started it. The parent gets one notice when a
+child and everything under it is done, its own sub-agents and background
+processes included, or at once if the child fails. A dev server a child leaves
+running therefore holds that notice back. Until then the parent isn't woken
+unless the child messages it, so a long, expensive thread can hand work off and
+stay idle. If you stop or close the last piece of work yourself, the parent
+isn't woken: it reads the notice on its next turn. The two talk by message. Stop
+or close a thread and everything it started stops with it. Its spend counts
+toward the thread's spend cap.
 
 A parent can also **change a sub-agent's mode** after starting it (`set_agent_mode`),
 say from ask to code once the child needs to write, without a card and never

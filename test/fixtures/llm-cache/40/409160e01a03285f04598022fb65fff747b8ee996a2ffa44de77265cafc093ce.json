@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_i7AgaCQYkwvpyqCOzwH0lw9R","type":"function","function":{"name":"list_agents","arguments":"{\"show_closed\":true}"}}],"finishReason":"tool_calls","provider":"Azure","usage":{"promptTokens":1292,"completionTokens":16,"totalTokens":1308,"cachedTokens":0,"cacheWriteTokens":0,"costUsd":0.0001356}}

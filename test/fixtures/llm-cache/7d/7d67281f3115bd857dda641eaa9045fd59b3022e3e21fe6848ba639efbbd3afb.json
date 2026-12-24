@@ -1,0 +1,1 @@
+{"text":"Task completed and sub-agent closed.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1457,"completionTokens":8,"totalTokens":1465,"cachedTokens":1408,"cacheWriteTokens":0,"costUsd":0.00011775}}

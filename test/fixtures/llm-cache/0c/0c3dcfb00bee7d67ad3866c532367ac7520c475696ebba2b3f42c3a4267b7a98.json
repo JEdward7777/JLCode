@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_esAlBxkBGkvPnWR8jz5TV08O","type":"function","function":{"name":"send_message","arguments":"{\"to\":\"agent-1\",\"text\":\"GREEN\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1448,"completionTokens":20,"totalTokens":1468,"cachedTokens":1280,"cacheWriteTokens":0,"costUsd":0.0001332}}

@@ -1,0 +1,1 @@
+{"text":"ONE","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1222,"completionTokens":2,"totalTokens":1224,"cachedTokens":0,"cacheWriteTokens":0,"costUsd":0.0001845}}

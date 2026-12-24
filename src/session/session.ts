@@ -692,6 +692,16 @@ export class Session {
    *  resync, not land a pick, not drain — or it strands a suspended turn's tool
    *  call on whatever branch the reader moved to (H-05). */
   private turnGen = 0;
+  /** The turn whose `advance` has not reached its settle yet (D-129). Its status
+   *  can already read `idle` — the title ask runs in between — so this, not the
+   *  status, says a `settled` is still to come. A turn `turnGen` has moved past
+   *  no longer counts: whoever moved it settles. */
+  private unsettledGen: number | undefined;
+  /** An unparked agent message or process notice was just queued, and its
+   *  {@link startNext} — a tick away, off the sender's stack — has not run yet
+   *  (D-129). Not read off the queue: one can sit there with nothing coming to
+   *  open it (a failed or soft-stopped turn, a reload), and that is a rest. */
+  private turnDue = false;
   /** The todo entry the agent has seen (X-31) — the read barrier's whole state.
    *  `undefined` is "never read", which is distinct from `null` ("read it, and
    *  it was empty"), so the very first write on a fresh branch is refused until
@@ -1455,6 +1465,7 @@ export class Session {
       // nit): it rides the next turn but opens none — not even `afterRecovery`'s.
       ...(opts.parked ? { parked: true } : {}),
     });
+    if (!opts.parked) this.turnDue = true;
     this.emit({ type: "queue", queue: [...this.queue] });
     this.inboundArrived(this.queue[this.queue.length - 1]!);
   }
@@ -1485,6 +1496,7 @@ export class Session {
       inbound: { id: newId("msg"), from: view.id, kind: "process" },
       ...(parked ? { parked: true } : {}),
     });
+    if (!parked) this.turnDue = true;
     this.emit({ type: "queue", queue: [...this.queue] });
     this.inboundArrived(this.queue[this.queue.length - 1]!);
     if (parked) {
@@ -1501,6 +1513,7 @@ export class Session {
   /** Open a turn on the queue's head if idle — what a delivered message does to
    *  an idle receiver (D-88). Busy, it is already waiting its turn. */
   async startNext(): Promise<void> {
+    this.turnDue = false;
     if (this.status === "idle") await this.drainQueue();
   }
 
@@ -2677,6 +2690,37 @@ export class Session {
   }
 
   /**
+   * Is there more to come from this session itself (D-129)? A turn under way or
+   * waiting — for a slot, a person, a cap raise — one not settled yet, an
+   * agent's message about to open one, or a background process still running,
+   * whose end will.
+   *
+   * A question put to the parent agent is none of these, and is asked first:
+   * until that agent answers, this session is at a stop, and no process ending
+   * can wake it. Nor can one wake a halted session.
+   *
+   * What is parked opens nothing, so it doesn't count, and neither does a turn
+   * left cut off or a message left unopened — by an error, a Stop, a reload, a
+   * missing model: nothing is under way there, and counting it would hold a
+   * parent's notice with nothing to release it.
+   */
+  get engaged(): boolean {
+    if (this.status === "awaiting-input" && this.asksParent) return false;
+    return (
+      (this.status !== "idle" && this.status !== "halted") ||
+      this.capReached ||
+      this.unsettledGen === this.turnGen ||
+      (this.turnDue && this.status === "idle" && !this.modelMissing && this.queue.some((m) => m.inbound && !m.parked)) ||
+      (this.backgroundRunning > 0 && this.status !== "halted")
+    );
+  }
+
+  /** This session's background processes whose end is still to be told (D-129). */
+  get backgroundRunning(): number {
+    return this.tasks.backgroundRunning;
+  }
+
+  /**
    * Is everything owed here parked (R5 wording)? `"process"` when every queued
    * agent-side entry is a parked process notice, `"parked"` when they are all
    * parked but not all process notices (a child's "was stopped" notice), null
@@ -3235,6 +3279,7 @@ export class Session {
    *  backstop's: answered calls, `idle`, a retryable `error`, `settled`. */
   private async advance(prelude?: () => void | Promise<void>): Promise<void> {
     const gen = this.turnGen;
+    this.unsettledGen = gen;
     let opening = prelude !== undefined;
     try {
       // The work a turn does after it took its generation and before the loop
@@ -3292,6 +3337,7 @@ export class Session {
         } catch (err) {
           this.reportInternal("turn settle tail failed", err, "error");
         }
+        if (this.unsettledGen === gen) this.unsettledGen = undefined; // before the settle, which reads `engaged`
         // At rest, and still this turn's to report: no newer turn opened from
         // the queue in the meantime (that one reports for itself), nothing is
         // waiting for a slot. This is what a sub-agent's parent hears (D-88).
@@ -3299,7 +3345,7 @@ export class Session {
           const outcome = this.stoppedTurn ? "stopped" : this.status === "halted" || this.retryable ? "failed" : "finished";
           this.emit({ type: "settled", outcome });
         }
-      }
+      } else if (this.unsettledGen === gen) this.unsettledGen = undefined;
     }
   }
 

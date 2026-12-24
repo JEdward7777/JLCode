@@ -24,6 +24,16 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-24 (X-73 ✅ — a parent agent is told "finished" once, when everything under the child is at a stop).** **Next free ids: D-130, X-75, H-56.**
+>
+> From Joshua's `cv_512c6eb9c465`: a coordinator sub-agent going idle over its own running sub-agent kept waking a
+> ~731k-token root. D-129 (ratchet, R1–R3 FIX → R4 CLEAN): the finished notice is held while anything at or below the
+> child has more to come, background processes included, then sent once. Errors, messages and questions still go up at
+> once; what a person stops or closes releases it without opening a turn. Two live agent suites re-recorded (paid,
+> approved). Filed: **X-74** (an agent sets itself a repeating wake-up), **H-53** (the command watchdog may not work —
+> Joshua's hunch, verify first), **H-54**, **H-55** (older gaps in what a parent is told). Next is unchanged from the
+> block below: X-72, H-52, X-05e, X-70, H-50, H-51.
+
 > **Resume block — 2026-12-22 (the fleet is live — deployed, signed in, paired; post-deploy sign-in fixes).** **Next free ids: D-129, X-73, H-53.**
 >
 > Walked Joshua through `proxy/DEPLOY.md`: the proxy is live at `https://jlcode-fleet.hootowl7777-cloud.workers.dev`

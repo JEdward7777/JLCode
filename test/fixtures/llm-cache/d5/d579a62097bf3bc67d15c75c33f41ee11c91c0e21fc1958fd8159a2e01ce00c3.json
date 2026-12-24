@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_fnaRvHkWX3gV7w5fUxDDpTVy","type":"function","function":{"name":"checkpoint","arguments":"{}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1334,"completionTokens":10,"totalTokens":1344,"cachedTokens":1152,"cacheWriteTokens":0,"costUsd":0.0001197}}

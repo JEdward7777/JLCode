@@ -8,7 +8,7 @@
  * know:
  *
  *   - **links** — parent and children, so spend rolls up (D-33), Stop/Close
- *     reach the subtree (D-34) and the parent learns when a child goes idle;
+ *     reach the subtree (D-34) and the parent learns when a child is done;
  *   - **names** — `agent-N`, unique per tree and stable across restarts (read
  *     back from the tree's file), which is what agents address each other by;
  *   - **the brakes** (D-89) — depth (`agentDepth`) refuses a spawn too far below
@@ -29,7 +29,7 @@ import { newConversation } from "../conversation/tree.js";
 import { computeCost } from "./spend.js";
 import { agentConcurrencyLimit, agentDepthLimit, toolRoundsOff } from "../config/operations.js";
 import { MODES, type Mode, type ModelConfig } from "../config/types.js";
-import type { Conversation } from "../conversation/types.js";
+import type { Conversation, InboundMeta } from "../conversation/types.js";
 import { agentConversationId, type AgentRecord } from "../persist/conversation-store.js";
 import type { AgentHost, Session, WakeOutcome } from "./session.js";
 import type { AskUserRequest, CapHit, ClosedAgent, InboundMessage, QueuedMessage, SessionEvent, SubtreeSummary } from "./types.js";
@@ -79,6 +79,15 @@ interface Member {
    *  off again — it never arrived. In memory only: a restart or a revival
    *  starts it empty, which keeps the ask-it hint. */
   sentToParent: Set<string>;
+  /** It finished a turn while work it will hear back from was still going, so
+   *  its parent has not been told yet (D-129). In memory only: after a restart
+   *  nothing runs until a Wake, and a woken agent settles again.
+   *
+   *  Holds the ids of the messages {@link stranded} at or below it that are no
+   *  news to its parent, and must not turn a later release into a paid turn:
+   *  those already there when the hold began, and requests sent since to an
+   *  agent that was already blocked. Undefined: it owes nothing. */
+  owesNotice: Set<string> | undefined;
 }
 
 interface Tree {
@@ -151,8 +160,9 @@ function withInbox(conversation: Conversation, queue: readonly QueuedMessage[]):
   return inbox.length > 0 ? { ...rest, inbox } : rest;
 }
 
-/** How a live sub-agent stands, in the words `list_agents` gives its parent. */
-function describeStatus(s: Session): string {
+/** How a live sub-agent stands, in the words `list_agents` gives its parent.
+ *  `pending`: what it is still waiting to hear back from (D-129), if anything. */
+function describeStatus(s: Session, pending: string): string {
   switch (s.status) {
     case "running":
       return "working";
@@ -178,6 +188,7 @@ function describeStatus(s: Session): string {
         if (parked === "parked") return "has notices waiting from before a Stop";
         return "has a message it has not answered yet";
       }
+      if (pending) return `idle, waiting on ${pending} (you are told when it is all done)`;
       return s.restedAs === "finished" ? "finished its turn, idle" : "idle";
     }
     default:
@@ -185,12 +196,31 @@ function describeStatus(s: Session): string {
   }
 }
 
+/** The agent traffic it holds that no turn will open on, because it cannot take
+ *  one (D-129): its model is gone, it halted, or it waits on its parent's
+ *  answer. It stays there until someone unblocks it, so it says that something
+ *  went unheard, not when: `Member.owesNotice` tells the old from the new.
+ *  None while the session is engaged: a message there may yet be heard. */
+function stranded(s: Session): InboundMeta[] {
+  if (s.engaged) return [];
+  const blocked = s.modelMissing !== undefined || s.status === "halted" || (s.status === "awaiting-input" && s.asksParent);
+  return blocked ? s.queuedMessages.flatMap((q) => (q.inbound && !q.parked ? [q.inbound] : [])) : [];
+}
+
+/** What says something came to a stop, rather than asking for work. */
+const ENDS: ReadonlySet<InboundMeta["kind"]> = new Set(["finished", "question", "process"]);
+
+/** Events after which a session may have nothing more to come (D-129):
+ *  together they follow every way `Session.engaged` turns false. */
+const RELEASERS: ReadonlySet<SessionEvent["type"]> = new Set(["status", "settled", "stopped", "queue", "task-end"]);
+
 export class AgentCoordinator implements AgentHost {
   private readonly members = new Map<string, Member>();
   private readonly inflight = new Set<Promise<void>>();
   /** Parents whose subtree changed since the last `subtree` announcement. */
   private readonly dirty = new Set<Member>();
   private flushScheduled = false;
+  private releaseScheduled = false;
   /** Inside a streak of unreadable config-store reads (D-99): noted once. */
   private configStoreFailing = false;
   /** Sessions a close unloaded whose file was still being written, by
@@ -216,7 +246,7 @@ export class AgentCoordinator implements AgentHost {
     parent: Member | undefined,
     tree: Tree,
   ): Member {
-    const member: Member = { session, ...who, parent, children: new Set(), tree, unsub: () => {}, sentToParent: new Set() };
+    const member: Member = { session, ...who, parent, children: new Set(), tree, unsub: () => {}, sentToParent: new Set(), owesNotice: undefined };
     this.members.set(session.id, member);
     // Loaded again: its spend is the session's own from here.
     if (who.agentId !== null) tree.offline.delete(who.agentId);
@@ -368,7 +398,7 @@ export class AgentCoordinator implements AgentHost {
     return (
       `Started sub-agent "${record.name}" on ${config.name} (${config.model})${tighter ? ` in ${mode} mode` : ""}. ` +
       `It is working in the background, ` +
-      `and your turn ends here. You will get a notice each time it finishes a turn; ask it with send_message ` +
+      `and your turn ends here. You will get a notice when it and everything it started have finished (or at once if it fails); ask it with send_message ` +
       `(to: "${record.name}") for anything it has not sent you.`
     );
   }
@@ -606,6 +636,10 @@ export class AgentCoordinator implements AgentHost {
     // settle — can open a paid turn on it either.
     const open = opts.openTurn !== false && !from.session.stopping;
     to.session.receive({ id, from: from.name, kind, text: this.render(to, from, kind, body) }, open ? {} : { parked: true });
+    // Asking a blocked agent for work ends nothing: no news to a held notice (D-129).
+    if (!ENDS.has(kind) && stranded(to.session).some((q) => q.id === id)) {
+      for (let m: Member | undefined = to; m; m = m.parent) m.owesNotice?.add(id);
+    }
     if (open) this.later(() => to.session.startNext());
     return id;
   }
@@ -614,7 +648,9 @@ export class AgentCoordinator implements AgentHost {
     if (kind === "task") {
       return (
         `[Task from your parent agent "${from.name}". You are sub-agent "${to.name}". Your replies are not passed ` +
-        `on by themselves — when you have results, send them with send_message(to: "parent").]\n\n${body}`
+        `on by themselves — when you have results, send them with send_message(to: "parent"). Your parent is told you ` +
+        `have finished only once your own sub-agents and background processes have finished too, so kill any process ` +
+        `that is no longer needed.]\n\n${body}`
       );
     }
     if (kind === "finished") return body;
@@ -632,11 +668,86 @@ export class AgentCoordinator implements AgentHost {
 
   /** A sub-agent came to rest: tell its parent who, never what (Q6) — only
    *  how many messages it sent since its last notice (X-60). A child a person
-   *  stopped is reported too, but parked: a Stop must not start a turn. */
+   *  stopped is reported too, but parked: a Stop must not start a turn.
+   *
+   *  **A finish is held while anything under the child is still going (D-129):**
+   *  a parent's turn costs its whole context, and a coordinator that spawned
+   *  its own sub-agent and went idle has nothing to say yet. The work it waits
+   *  on wakes it, and its next settle comes back here. An error or a Stop is
+   *  not held — nothing may be coming after it. */
   private notifyParent(child: Member, outcome: "finished" | "failed" | "stopped"): void {
     const parent = child.parent;
     if (!parent) return;
-    const busy = this.descendants(child).filter((d) => d.session.status === "running" || d.session.status === "queued").length;
+    if (outcome === "finished" && this.engagedUnder(child)) {
+      // Held again before the parent heard: the first hold's set stands, since
+      // an end stranded in between is still untold.
+      child.owesNotice ??= new Set(this.strandedUnder(child).map((q) => q.id));
+      return;
+    }
+    this.sendNotice(parent, child, outcome, outcome !== "stopped");
+  }
+
+  /** Is there more to come from `m` or anything below it (D-129)? */
+  private engagedUnder(m: Member): boolean {
+    return m.session.engaged || this.descendants(m).some((d) => d.session.engaged);
+  }
+
+  private strandedUnder(m: Member): InboundMeta[] {
+    return [m, ...this.descendants(m)].flatMap((x) => stranded(x.session));
+  }
+
+  /** What an idle agent is waiting to hear back from, for `list_agents`. */
+  private pendingUnder(m: Member): string {
+    const busy = this.descendants(m).filter((d) => d.session.engaged).length;
+    const own = m.session.backgroundRunning;
+    return [
+      ...(busy > 0 ? [`${busy} of its own sub-agents`] : []),
+      ...(own > 0 ? [`${own} background process${own === 1 ? "" : "es"}`] : []),
+    ].join(" and ");
+  }
+
+  /**
+   * Send the held notices no turn will bring back (D-129). Work that ends by
+   * itself says so to the agent that waits on it, and normally that opens the
+   * turn whose settle reports. Two ends open none:
+   *
+   *  - **a person's** — a Stop, a close, a message taken off a queue. The
+   *    notice goes up **parked**: it rides the parent's next turn and never
+   *    opens a paid one;
+   *  - **one said to an agent that cannot take the turn** ({@link stranded}),
+   *    here or anywhere below, while the notice was held — an older one is no
+   *    news, and a person's end after it stays parked. Nobody chose that stop,
+   *    so the notice opens a turn as usual — or an unattended tree would go
+   *    silent. When it is the holder's own model that is gone, it goes up as a
+   *    failure.
+   *
+   * An agent paused on a question to its parent is skipped: it has not
+   * finished, and the question itself went up.
+   *
+   * Deepest first, so a chain of held notices goes up in one pass — and one
+   * that opens a turn holds the notices above it. Once per tick, like the
+   * subtree flush, and over every tree: the one flag must not let one tree's
+   * pass swallow another's.
+   */
+  private scheduleRelease(tree: Tree): void {
+    if (this.releaseScheduled || !this.treeMembers(tree).some((m) => m.owesNotice !== undefined)) return;
+    this.releaseScheduled = true;
+    this.later(() => {
+      this.releaseScheduled = false;
+      for (const m of [...this.members.values()].sort((a, b) => b.depth - a.depth)) {
+        const old = m.owesNotice;
+        if (!old || !m.parent || m.session.status === "awaiting-input" || this.engagedUnder(m)) continue;
+        const news = (q: InboundMeta) => !old.has(q.id);
+        const failed = m.session.modelMissing !== undefined && stranded(m.session).some(news);
+        this.sendNotice(m.parent, m, failed ? "failed" : "finished", this.strandedUnder(m).some(news));
+      }
+    });
+  }
+
+  private sendNotice(parent: Member, child: Member, outcome: "finished" | "failed" | "stopped", openTurn: boolean): void {
+    child.owesNotice = undefined;
+    // Only an error or a Stop goes out over work still under way.
+    const busy = this.descendants(child).filter((d) => d.session.engaged).length;
     const what =
       outcome === "finished"
         ? "has finished its turn and is idle"
@@ -652,7 +763,7 @@ export class AgentCoordinator implements AgentHost {
         ? `It has sent you ${sent} message${sent === 1 ? "" : "s"} since its last notice, above.`
         : "It has not sent you anything since its last notice — ask it with send_message if you need its results.";
     const text = `[Sub-agent "${child.name}" ${what}${still}. ${clause}]`;
-    this.deliver(parent, child, "finished", text, { openTurn: outcome !== "stopped" });
+    this.deliver(parent, child, "finished", text, { openTurn });
     child.sentToParent.clear(); // a parked (stopped) notice is in the log too
   }
 
@@ -789,6 +900,7 @@ export class AgentCoordinator implements AgentHost {
   }
 
   private onEvent(member: Member, e: SessionEvent): void {
+    if (RELEASERS.has(e.type)) this.scheduleRelease(member.tree);
     if (e.type === "status") {
       if (member.tree.waiting.length > 0) this.later(() => this.pump(member.tree));
       for (let a = member.parent; a; a = a.parent) this.dirty.add(a);
@@ -880,6 +992,7 @@ export class AgentCoordinator implements AgentHost {
     }
     for (let a = m.parent; a; a = a.parent) this.dirty.add(a);
     this.scheduleFlush();
+    this.scheduleRelease(m.tree); // it may have been the last thing a parent's notice waited on
     if (m.tree.waiting.length > 0) this.later(() => this.pump(m.tree));
     const sessions = all.map((x) => x.session);
     this.pruneUnloaded();
@@ -1037,7 +1150,7 @@ export class AgentCoordinator implements AgentHost {
         continue;
       }
       const s = live?.session;
-      rows.push(s ? `- ${r.name} — ${s.config.name} (${s.config.model}) — ${describeStatus(s)}` : `- ${r.name} — not loaded`);
+      rows.push(s ? `- ${r.name} — ${s.config.name} (${s.config.model}) — ${describeStatus(s, this.pendingUnder(live!))}` : `- ${r.name} — not loaded`);
     }
     const head = rows.length > 0 ? ["Your sub-agents:", ...rows] : ["You have no open sub-agents."];
     if (hidden > 0) head.push(`(${hidden} closed not shown — pass show_closed: true to list them.)`);
@@ -1096,7 +1209,7 @@ export class AgentCoordinator implements AgentHost {
       ...line("Closed, not woken (a message reopens one)", report.closed),
     ];
     if (lines.length === 0) return "You have no sub-agents to wake.";
-    return [...lines, "Woken agents send you a notice when they finish a turn, as before."].join("\n");
+    return [...lines, "You are sent a notice when a woken agent, and everything under it, has finished."].join("\n");
   }
 
   /** Caps nest (D-33, X-64b): a cap belongs to the thread it was set on and

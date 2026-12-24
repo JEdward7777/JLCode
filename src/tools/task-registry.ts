@@ -785,6 +785,18 @@ export class TaskRegistry {
     return rows;
   }
 
+  /** Background processes still running whose end will wake the thread
+   *  (D-129) — so not one the agent or a Stop has already killed: that end is
+   *  not told, or told parked. Unlike {@link listBackground}, asking marks
+   *  nothing as shown. */
+  get backgroundRunning(): number {
+    let n = 0;
+    for (const t of this.tasks.values()) {
+      if (t.view.background && !t.finished && t.view.killReason !== "agent" && t.view.killReason !== "stop") n++;
+    }
+    return n;
+  }
+
   /**
    * Hand a running foreground task over to the background (D-106's flip): the
    * watchdog's "background" answer. Its `onBackground` resolves the pending

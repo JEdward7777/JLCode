@@ -1,0 +1,1 @@
+{"text":"Ready to proceed. Please provide additional instructions or information.","toolCalls":[],"finishReason":"stop","provider":"Azure","usage":{"promptTokens":1387,"completionTokens":13,"totalTokens":1400,"cachedTokens":1280,"cacheWriteTokens":0,"costUsd":0.0000543}}

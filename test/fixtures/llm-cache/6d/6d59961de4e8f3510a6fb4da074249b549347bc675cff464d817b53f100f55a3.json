@@ -1,0 +1,1 @@
+{"text":"I've sent the secret word back to the parent agent.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1063,"completionTokens":12,"totalTokens":1075,"cachedTokens":1024,"cacheWriteTokens":0,"costUsd":0.00008985}}

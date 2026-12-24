@@ -792,19 +792,28 @@ scissors" power-user risk**, never a source of internal inconsistency. **Nothing
   parent, **report results back**, their **spend rolls up** (§25), **kill/stop extends** to them
   (§26), and they appear in the bag + the fleet view (§18).
 
-### Agent-initiated sub-agents (X-56, D-88/D-89 — designed 2026-10-20, not built; ROADMAP Phase 9)
+### Agent-initiated sub-agents (X-56, D-88/D-89 — designed 2026-10-20, built in ROADMAP Phase 9)
 
 Realizes D-35. An agent calls `spawn_agent(task, model?, mode?)`; the child is a full session linked
 to its parent, running **in the background**, and the parent ends its turn. Either side talks with
 `send_message`; an inbound message is a user-side entry **attributed to its sender**, starting a
 turn or riding the queue (§26), so a correction reaches a busy child at its next tool-loop pass. A
-child going idle sends its parent a completion notice. Children use only configs **sharing the
-parent's key** (`list_models` lists them), at most the parent's permissions, and every approval goes
-to the human; questions are addressed by the model to `user` or `parent`. The whole tree is stored
-in the **root's one conversation file**; nothing auto-starts on boot (a root not x'd comes back live
-at rest with its open agents, X-66), and **Wake** resumes only
-agents the log shows as interrupted or owing a reply. Sub-agents **nest under their parent in the
-thread rail** and open in the main pane like any thread; a **closed** agent greys and sinks.
+child sends its parent one completion notice when it **and everything under it** is done (X-73,
+D-129): "finished" is held while the child or any agent below it is running, queued, waiting on a
+person, or has a background process going — so a server left running holds it for good — because
+each notice costs the parent a whole-context turn. An unanswered question to a parent agent holds
+nothing: with both at rest, that is a stop like any other. A failure is told at once. When what was
+left ends by a person's Stop or close, which wakes nobody, the held notice goes up **parked**: it
+rides the parent's next turn and opens none; an end nobody chose does open the turn, even below an
+agent that cannot take one itself (halted, its model gone, waiting on an answer). `send_message` and
+questions to the parent are never held, and `list_agents` says what an idle agent is waiting on.
+Children use only configs **sharing the parent's key** (`list_models` lists them), at most the
+parent's permissions, and every approval goes to the human; questions are addressed by the model to
+`user` or `parent`. The whole tree is stored in the **root's one conversation file**; nothing
+auto-starts on boot (a root not x'd comes back live at rest with its open agents, X-66), and
+**Wake** resumes only agents the log shows as interrupted or owing a reply. Sub-agents **nest under
+their parent in the thread rail** and open in the main pane like any thread; a **closed** agent
+greys and sinks.
 **Brakes (D-89):** the tool-round budget resets only on human input (and can be switched off),
 `agent-depth` (default 3) caps nesting and `agent-concurrency` (default 4) caps how many run at once
 — extra turns queue, never fail — with the **root's config governing the tree**. The full record

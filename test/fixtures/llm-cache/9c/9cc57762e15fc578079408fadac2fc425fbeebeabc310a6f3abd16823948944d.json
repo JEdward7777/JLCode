@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_aA8tcGy60rr9fvbZp86Cn1Wi","type":"function","function":{"name":"send_message","arguments":"{\"to\":\"parent\",\"text\":\"Waiting for a secret word.\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":936,"completionTokens":23,"totalTokens":959,"cachedTokens":0,"cacheWriteTokens":0,"costUsd":0.0001542}}

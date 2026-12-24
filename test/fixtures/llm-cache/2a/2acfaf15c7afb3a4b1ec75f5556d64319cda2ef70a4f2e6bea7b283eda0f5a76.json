@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_aCoCGxLey3fSE9kirFnJ86Hd","type":"function","function":{"name":"send_message","arguments":"{\"to\":\"parent\",\"text\":\"The color has been changed to BLUE.\"}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1375,"completionTokens":25,"totalTokens":1400,"cachedTokens":1280,"cacheWriteTokens":0,"costUsd":0.00012525}}

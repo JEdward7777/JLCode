@@ -34,6 +34,7 @@ import { loadConfig, saveConfig, defaultConfig } from "../src/config/store";
 import { addModelConfig, resolveForCwd, setBinding, deriveModelConfig } from "../src/config/operations";
 import { resolvePaths, type JlcodePaths } from "../src/paths";
 import { fakeAgentDriver } from "../src/session/fake";
+import { buildTitleInstruction } from "../src/session/title";
 import { buildWireMessages, stripEnvironmentDetails } from "../src/conversation/wire";
 import { Session } from "../src/session/session";
 import { ToolRegistry } from "../src/tools/registry";
@@ -50,6 +51,7 @@ import type { ChatMessage } from "../src/llm/types";
 import { ModeApprovalGate } from "../src/tools/mode-gate";
 import { agentTools as agentToolsForTest } from "../src/tools/agent-tools";
 import type { AgentHost } from "../src/session/session";
+import type { TaskRegistry } from "../src/tools/task-registry";
 import { HttpError } from "../src/llm/errors";
 
 const OPUS = "anthropic/claude-opus-5";
@@ -90,7 +92,10 @@ function gateFor(name: string) {
   return g;
 }
 
-const HEADER = /^\[(?:Task|Message) from [\s\S]*?\]\n\n/;
+const HEADER = /^\[(?:Task|Message|Question) from [\s\S]*?\]\n\n/;
+
+/** The ephemeral auto-title question (X-09), not a turn. */
+const isTitleAsk = (req: ChatRequest): boolean => req.messages.at(-1)?.content === buildTitleInstruction();
 
 /** What the last user message *says*, past its framing and attribution line. */
 function lastSaid(req: ChatRequest): string {
@@ -108,8 +113,9 @@ function text(t: string): StreamEvent[] {
 }
 
 /**
- * The fake agent driver, plus two stand-ins for a model that is busy:
+ * The fake agent driver, plus stand-ins for a model that is busy:
  *   `hold:<g>`      — answers only once gate g opens;
+ *   `holdfail:<g>`  — fails for good once gate g opens;
  *   `holdread:<g>`  — once g opens, calls read_file (so the turn has a next
  *                     tool-loop pass for a queued message to land at).
  */
@@ -119,6 +125,12 @@ function treeDriver(config: ModelConfig): LlmDriver {
     async *streamChat(req, opts): AsyncGenerator<StreamEvent> {
       requests.push({ model: config.model, req });
       const said = lastSaid(req);
+      if (titleGate && isTitleAsk(req)) {
+        const g = titleGate;
+        reached.add(g);
+        for (const check of [...rechecks]) check();
+        await gateFor(g).promise;
+      }
       // A batch whose first call blocks on a gate, with agent traffic behind it —
       // what a Stop landing mid-batch has to keep from starting anything.
       const batch = /^stopbatch:(\S+)/.exec(said);
@@ -152,9 +164,10 @@ function treeDriver(config: ModelConfig): LlmDriver {
         yield { type: "finish", reason: "tool_calls" };
         return;
       }
-      const held = /^(hold|holdread):(\S+)/.exec(said);
+      const held = /^(hold|holdread|holdfail):(\S+)/.exec(said);
       if (held) {
         await gateFor(held[2]!).promise;
+        if (held[1] === "holdfail") throw new HttpError(402, "OpenRouter 402 Payment Required: Insufficient credits");
         if (held[1] === "holdread") {
           yield { type: "tool_call", index: 0, id: `read_${held[2]}`, name: "read_file", argsDelta: JSON.stringify({ path: "notes.txt" }) };
           yield { type: "finish", reason: "tool_calls" };
@@ -196,6 +209,8 @@ function editConfig(id: string, patch: Partial<ModelConfig>): void {
 
 /** Gates a running tool has reached — `until` waits on these. */
 let reached: Set<string>;
+/** When set, the auto-title ask waits on this gate. */
+let titleGate: string | undefined;
 /** Pending `until` checks: reaching a gate is no bus frame, so it re-runs them. */
 const rechecks = new Set<() => void>();
 /** A tool that blocks until its gate opens: a long command, without a process. */
@@ -284,6 +299,7 @@ beforeEach(() => {
   requests = [];
   gates = new Map();
   reached = new Set();
+  titleGate = undefined;
   rechecks.clear();
 });
 
@@ -837,9 +853,10 @@ describe("the finished notice says what the child already sent (X-60)", () => {
     await agents.idle();
     const child = named(manager, "agent-1")!;
     expect(toolResults(child).filter((t) => t.name === "send_message").map((t) => t.content)).toEqual(['Sent to "agent-2".']);
-    // One per turn agent-1 came to rest on: its spawn, agent-2's notice, the message.
+    // One per time agent-1 and what is under it were all done: the spawn, the
+    // message (X-73) — not one per turn agent-1 came to rest on.
     const all = notices(root);
-    expect(all).toHaveLength(3);
+    expect(all).toHaveLength(2);
     for (const n of all) expect(n).toContain(NONE);
   });
 
@@ -849,9 +866,12 @@ describe("the finished notice says what the child already sent (X-60)", () => {
     const task = `calls:${JSON.stringify([send("parent", "partial"), { name: "spawn_agent", args: { task: "hold:gc" } }])}`;
     const first = await post(app, "/chat", { text: `spawn: ${task}` });
     const root = manager.get(first.json.sessionId as string)!;
+    // Only a failure (or a Stop) is told over work still under way (X-73).
+    await until(manager, () => named(manager, "agent-1")?.restedAs === "finished" && named(manager, "agent-2")?.status === "running");
+    await post(app, "/chat", { sessionId: named(manager, "agent-1")!.id, text: `callsfail:${JSON.stringify([{ name: "list_agents", args: {} }])}` });
     await until(manager, () => notices(root).length > 0);
     expect(notices(root)[0]).toBe(
-      '[Sub-agent "agent-1" has finished its turn and is idle (1 of its own sub-agent is still working). ' +
+      '[Sub-agent "agent-1" stopped on an error and is idle (1 of its own sub-agent is still working). ' +
         "It has sent you 1 message since its last notice, above.]",
     );
     gateFor("gc").open();
@@ -944,6 +964,663 @@ describe("the finished notice says what the child already sent (X-60)", () => {
     await busy;
     await agents.idle();
     expect(notices(root)).toEqual([`[Sub-agent "agent-1" has finished its turn and is idle. ${NONE}]`]);
+  });
+});
+
+describe("a parent hears \"finished\" once everything under the child is done (X-73, D-129)", () => {
+  const notices = (s: Session) => inbound(s).filter((e) => e.inbound!.kind === "finished").map((e) => e.text);
+  const parkedNotices = (s: Session) => s.queuedMessages.filter((q) => q.inbound?.kind === "finished" && q.parked).map((q) => q.text);
+  const DONE = '[Sub-agent "agent-1" has finished its turn and is idle.';
+  const STOPPED = '[Sub-agent "agent-1" stopped on an error and is idle.';
+  const dropConfig = (id: string) => {
+    const cfg = loadConfig(paths);
+    saveConfig({ ...cfg, modelConfigs: cfg.modelConfigs.filter((m) => m.id !== id) }, paths);
+  };
+  const NONE = "It has not sent you anything since its last notice — ask it with send_message if you need its results.";
+  const call = (name: string, args: unknown) => ({ name, args });
+  const spawn = (task: string) => call("spawn_agent", { task });
+  const batch = (...calls: unknown[]) => `calls:${JSON.stringify(calls)}`;
+  /** Runs until its stdin closes, on any OS (quotes as in processes-p10c). */
+  const CAT = `"${process.execPath}" -e "process.stdin.resume()"`;
+  const tasksOf = (s: Session) => (s as unknown as { tasks: TaskRegistry }).tasks;
+  const endProcess = (s: Session) => tasksOf(s).write(tasksOf(s).all()[0]!.id, "", true);
+  /** The root's own model calls: a sub-agent's request opens on its task header.
+   *  Its one title ask is left out — it rides a turn, and never makes one. */
+  const rootCalls = () =>
+    requests.filter(({ req }) => !String(req.messages.find((m) => m.role === "user")?.content).includes("[Task from your parent") && !isTitleAsk(req)).length;
+  /** At rest on its own reply — not on a message it is just taking in. */
+  const rested = (s: Session | undefined) => s?.restedAs === "finished" && s.conversation.entries.at(-1)?.type === "assistant";
+  /** Let everything already in flight land, so "nothing came" means something. */
+  const quiet = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
+  };
+
+  let servers: Server[] = [];
+  afterEach(() => {
+    for (const s of servers.splice(0)) for (const x of s.manager.list()) x.disposeProcesses();
+  });
+
+  /** root → agent-1, run on `task`; back once agent-1 has settled its first
+   *  turn and `ready` holds of what it started. */
+  async function held(task: string, ready: (of: (name: string) => Session) => boolean, how = "spawn") {
+    seed();
+    const server = makeServer();
+    servers.push(server);
+    const { app, manager, agents } = server;
+    const first = await post(app, "/chat", { text: `${how}: ${task}` });
+    const root = manager.get(first.json.sessionId as string)!;
+    const of = (name: string) => named(manager, name)!;
+    await until(manager, () => of("agent-1")?.restedAs === "finished" && ready(of));
+    await quiet();
+    return { app, manager, agents, root, of, calls: rootCalls() };
+  }
+  const working = (name: string) => (of: (n: string) => Session) => of(name)?.status === "running";
+
+  /** A release check runs now — something parked reached agent-1 — and lets
+   *  nothing go: what is under it is not done, however still it looks. */
+  async function expectStillHeld(t: { root: Session; of: (name: string) => Session }) {
+    await quiet();
+    t.of("agent-1").receive({ id: "msg_nudge", from: "agent-2", kind: "message", text: "[parked]" }, { parked: true });
+    await quiet();
+    expect(t.of("agent-2").engaged).toBe(true);
+    expect(t.root.queuedMessages).toEqual([]);
+    expect(notices(t.root)).toEqual([]);
+  }
+
+  /** Fail `name` until its breaker trips, and let agent-1 read of each failure. */
+  async function halt(t: { app: Server["app"]; manager: SessionManager; of: (name: string) => Session }, name: string) {
+    const failures = () => notices(t.of("agent-1")).filter((n) => n.includes(`"${name}" stopped on an error`)).length;
+    gateFor("f").open();
+    for (let i = 0; i < 3; i++) await post(t.app, "/chat", { sessionId: t.of(name).id, text: "holdfail:f" });
+    expect(t.of(name).status).toBe("halted");
+    await until(t.manager, () => failures() === 3 && rested(t.of("agent-1")));
+    await quiet();
+  }
+
+  /** The root was told without a turn of its own, and hears it on the next one. */
+  async function expectParked(t: { app: Server["app"]; agents: Server["agents"]; root: Session; calls: number }) {
+    await t.agents.idle();
+    await quiet();
+    expect(notices(t.root)).toEqual([]);
+    expect(parkedNotices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(t.root.status).toBe("idle");
+    expect(rootCalls()).toBe(t.calls);
+    await post(t.app, "/chat", { sessionId: t.root.id, text: "how is it going?" });
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+  }
+
+  it("a working grandchild holds it: no notice and no model call for the root, then exactly one", async () => {
+    const t = await held("spawn: hold:gc", working("agent-2"));
+    expect(t.root.queuedMessages).toEqual([]);
+    expect(notices(t.root)).toEqual([]);
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("a grandchild's messages open several child turns, and still one root notice", async () => {
+    const report = (text: string) => call("send_message", { to: "parent", text });
+    const wait = (gate: string) => call("wait_gate", { gate });
+    const t = await held(`spawn: ${batch(wait("a"), report("one"), wait("b"), report("two"), wait("c"))}`, () => reached.has("a"));
+    const child = t.of("agent-1");
+    const saidBy = () => child.conversation.entries.filter((e) => e.type === "assistant").length;
+    for (const gate of ["a", "b"]) {
+      const before = saidBy();
+      gateFor(gate).open();
+      await until(t.manager, () => saidBy() > before && child.restedAs === "finished");
+      await quiet();
+      expect(notices(t.root)).toEqual([]);
+      expect(rootCalls()).toBe(t.calls);
+    }
+    gateFor("c").open();
+    await t.agents.idle();
+    expect(inbound(child).map((e) => e.inbound!.kind)).toEqual(["task", "message", "message", "finished"]);
+    expect(notices(t.root)).toHaveLength(1);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("two grandchildren: the first to finish releases nothing", async () => {
+    const t = await held(batch(spawn("hold:x"), spawn("hold:y")), (of) => working("agent-2")(of) && working("agent-3")(of));
+    gateFor("x").open();
+    await until(t.manager, () => notices(t.of("agent-1")).length === 1 && rested(t.of("agent-1")));
+    await quiet();
+    expect(notices(t.root)).toEqual([]);
+    expect(rootCalls()).toBe(t.calls);
+    gateFor("y").open();
+    await t.agents.idle();
+    expect(notices(t.root)).toHaveLength(1);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("the child's own background process holds it; its end wakes the child, whose settle reports", async () => {
+    const t = await held(`bg: ${CAT}`, (of) => of("agent-1").backgroundRunning === 1);
+    expect(notices(t.root)).toEqual([]);
+    await endProcess(t.of("agent-1"));
+    await until(t.manager, () => notices(t.root).length > 0);
+    await t.agents.idle();
+    expect(inbound(t.of("agent-1")).map((e) => e.inbound!.kind)).toEqual(["task", "process"]);
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("a grandchild's background process holds it at every level", async () => {
+    const t = await held(`spawn: bg: ${CAT}`, (of) => of("agent-2")?.backgroundRunning === 1 && of("agent-2").restedAs === "finished");
+    expect(notices(t.root)).toEqual([]);
+    expect(notices(t.of("agent-1"))).toEqual([]);
+    await endProcess(t.of("agent-2"));
+    await until(t.manager, () => notices(t.root).length > 0);
+    await t.agents.idle();
+    expect(notices(t.of("agent-1"))).toHaveLength(1);
+    expect(notices(t.root)).toHaveLength(1);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("a grandchild waiting on a person holds it, until the approval lets it finish", async () => {
+    seed();
+    editConfig(seeded.opus.id, { defaultApproval: "manual" });
+    const server = makeServer();
+    servers.push(server);
+    const { app, manager, agents } = server;
+    const first = await post(app, "/chat", { text: "spawn: spawn: write: out.txt | hi" });
+    const root = manager.get(first.json.sessionId as string)!;
+    await until(manager, () => named(manager, "agent-2")?.status === "awaiting-approval");
+    await agents.idle();
+    expect(notices(root)).toEqual([]);
+    await post(app, `/session/${named(manager, "agent-2")!.id}/approve`, { approved: true });
+    await agents.idle();
+    expect(fs.existsSync(path.join(workspace, "out.txt"))).toBe(true);
+    expect(notices(root)).toHaveLength(1);
+  });
+
+  it("a grandchild parked on its spend cap holds it, until a raise lets it finish", async () => {
+    const t = await held("spawn: holdread:gc", working("agent-2"));
+    await post(t.app, `/session/${t.of("agent-2").id}/cap`, { capUsd: 0 });
+    gateFor("gc").open();
+    await until(t.manager, () => t.of("agent-2").capReached);
+    await expectStillHeld(t);
+    await post(t.app, `/session/${t.of("agent-2").id}/cap`, { capUsd: null });
+    await t.agents.idle();
+    await until(t.manager, () => rested(t.root) && notices(t.root).length > 0);
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("a failure is not held: it goes at once and opens a turn, over the work still under way", async () => {
+    const t = await held("spawn: hold:gc", working("agent-2"));
+    await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: `callsfail:${JSON.stringify([call("list_agents", {})])}` });
+    await until(t.manager, () => notices(t.root).length > 0 && t.root.restedAs === "finished");
+    expect(notices(t.root)).toEqual([
+      `[Sub-agent "agent-1" stopped on an error and is idle (1 of its own sub-agent is still working). ${NONE}]`,
+    ]);
+    expect(rootCalls()).toBe(t.calls + 1);
+    // Its sub-agent's end wakes it again, and that turn's finish is told too.
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(notices(t.root)).toHaveLength(2);
+    expect(notices(t.root)[1]).toBe(`${DONE} ${NONE}]`);
+  });
+
+  it("a message to the parent goes through at once, and is counted on the notice that follows the hold", async () => {
+    const report = call("send_message", { to: "parent", text: "partial" });
+    const t = await held(batch(report, spawn("hold:gc")), working("agent-2"));
+    await until(t.manager, () => t.root.restedAs === "finished");
+    expect(inbound(t.root).map((e) => e.inbound!.kind)).toEqual(["message"]);
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(notices(t.root)).toEqual([`${DONE} It has sent you 1 message since its last notice, above.]`]);
+  });
+
+  it("list_agents says what an idle agent is waiting on", async () => {
+    const t = await held(batch(spawn("hold:gc"), call("run_command", { command: CAT, background: true })), working("agent-2"));
+    expect(t.agents.listAgents(t.root, false)).toContain(
+      "— idle, waiting on 1 of its own sub-agents and 1 background process (you are told when it is all done)",
+    );
+    gateFor("gc").open();
+    await until(t.manager, () => notices(t.of("agent-1")).length === 1 && rested(t.of("agent-1")));
+    expect(t.agents.listAgents(t.root, false)).toContain("— idle, waiting on 1 background process (you are told");
+    await endProcess(t.of("agent-1"));
+    await until(t.manager, () => notices(t.root).length > 0);
+    await t.agents.idle();
+    expect(t.agents.listAgents(t.root, false)).toContain("— finished its turn, idle");
+  });
+
+  describe("work a person ends wakes nobody: the held notice goes up parked", () => {
+    it("closing the grandchild", async () => {
+      const t = await held("spawn: hold:gc", working("agent-2"));
+      await post(t.app, `/session/${t.of("agent-2").id}/close`, {});
+      gateFor("gc").open();
+      await expectParked(t);
+    });
+
+    for (const scope of ["hard", "soft"] as const) {
+      it(`a ${scope} Stop on the grandchild`, async () => {
+        const t = await held("spawn: hold:gc", working("agent-2"));
+        await post(t.app, `/session/${t.of("agent-2").id}/stop`, { scope });
+        gateFor("gc").open();
+        await expectParked(t);
+        expect(parkedNotices(t.of("agent-1"))[0]).toContain('"agent-2" was stopped by the user');
+      });
+
+      // Never started, so it has no turn to settle — and a soft Stop leaves its
+      // task on the queue, where nothing will open it.
+      it(`a ${scope} Stop on a grandchild still waiting for a slot`, async () => {
+        const t = await held(batch(spawn("hold:x"), spawn("say hi")), working("agent-2"));
+        editConfig(seeded.opus.id, { commands: { agentConcurrency: 1 } });
+        t.agents.send(t.of("agent-1"), "agent-3", "one more thing");
+        await until(t.manager, () => t.of("agent-3").status === "queued");
+        await post(t.app, `/session/${t.of("agent-3").id}/stop`, { scope });
+        await post(t.app, `/session/${t.of("agent-2").id}/close`, {});
+        gateFor("x").open();
+        await expectParked(t);
+      });
+    }
+
+    it("Stop on the middle agent, which reaches what is under it", async () => {
+      const t = await held("spawn: hold:gc", working("agent-2"));
+      await post(t.app, `/session/${t.of("agent-1").id}/stop`, { scope: "hard" });
+      gateFor("gc").open();
+      await expectParked(t);
+    });
+
+    it("Stop on a grandchild's card", async () => {
+      seed();
+      editConfig(seeded.opus.id, { defaultApproval: "manual" });
+      const server = makeServer();
+      servers.push(server);
+      const { app, manager, agents } = server;
+      const first = await post(app, "/chat", { text: "spawn: spawn: write: out.txt | hi" });
+      const root = manager.get(first.json.sessionId as string)!;
+      await until(manager, () => named(manager, "agent-2")?.status === "awaiting-approval");
+      await agents.idle();
+      const calls = rootCalls();
+      await post(app, `/session/${named(manager, "agent-2")!.id}/stop`, { scope: "hard" });
+      await expectParked({ app, agents, root, calls });
+    });
+
+    // A soft Stop leaves this turn's work whole, so nothing settles it: the
+    // release rests on `advance` having let go of the turn when it paused.
+    it("a soft Stop on a grandchild's round-pause card", async () => {
+      const t = await held("spawn: hold:gc", working("agent-2"));
+      const gc = t.of("agent-2") as unknown as { iterationBudget: number };
+      gc.iterationBudget = 1;
+      t.agents.send(t.of("agent-1"), "agent-2", "loop: notes.txt");
+      gateFor("gc").open();
+      await until(t.manager, () => t.of("agent-2").status === "awaiting-continue");
+      await expectStillHeld(t);
+      await post(t.app, `/session/${t.of("agent-2").id}/stop`, { scope: "soft" });
+      await expectParked(t);
+    });
+
+    it("Stop on a grandchild parked on its spend cap", async () => {
+      const t = await held("spawn: holdread:gc", working("agent-2"));
+      await post(t.app, `/session/${t.of("agent-2").id}/cap`, { capUsd: 0 });
+      gateFor("gc").open();
+      await until(t.manager, () => t.of("agent-2").capReached);
+      await expectStillHeld(t); // a raise resumes it
+      await post(t.app, `/session/${t.of("agent-2").id}/stop`, { scope: "hard" });
+      await expectParked(t);
+    });
+
+    it("a grandchild a disk fault stopped, once the fault clears — not before", async () => {
+      const t = await held("spawn: holdread:gc", working("agent-2"));
+      const gc = t.of("agent-2");
+      gc.raisePersistenceFault({ filePath: "tree.jsonl", message: "ENOSPC", pending: 1 });
+      gateFor("gc").open();
+      await until(t.manager, () => gc.status === "awaiting-persistence");
+      await quiet();
+      expect(parkedNotices(t.root)).toEqual([]);
+      gc.discardPersistence(() => 0);
+      await expectParked(t);
+    });
+
+    it("Stop and kill processes", async () => {
+      const t = await held(`bg: ${CAT}`, (of) => of("agent-1").backgroundRunning === 1);
+      const ended = tasksOf(t.of("agent-1")).whenEnded(tasksOf(t.of("agent-1")).all()[0]!.id, 10_000);
+      await post(t.app, `/session/${t.root.id}/stop`, { killProcesses: true });
+      expect(await ended).toMatchObject({ killReason: "stop" });
+      await expectParked(t);
+    });
+
+    it("the waiting message taken off a queued grandchild's queue", async () => {
+      const t = await held(batch(spawn("hold:x"), spawn("say hi")), working("agent-2"));
+      editConfig(seeded.opus.id, { commands: { agentConcurrency: 1 } });
+      t.agents.send(t.of("agent-1"), "agent-3", "one more thing");
+      await until(t.manager, () => t.of("agent-3").status === "queued");
+      await post(t.app, `/session/${t.of("agent-3").id}/queue`, { queue: [] });
+      await post(t.app, `/session/${t.of("agent-2").id}/close`, {}); // the slot frees; agent-3 finds nothing to open
+      gateFor("x").open();
+      await expectParked(t);
+      expect(t.of("agent-3").status).toBe("idle");
+    });
+
+    it("a chain of held notices goes up in one pass", async () => {
+      const t = await held("spawn: spawn: hold:gc", (of) => working("agent-3")(of) && of("agent-2").restedAs === "finished");
+      await post(t.app, `/session/${t.of("agent-3").id}/close`, {});
+      gateFor("gc").open();
+      await quiet();
+      expect(parkedNotices(t.of("agent-1"))).toHaveLength(1);
+      await expectParked(t);
+    });
+
+    it("two trees released in the same tick both hear", async () => {
+      const a = await held("spawn: hold:gc", working("agent-2"));
+      const second = await post(a.app, "/chat", { text: "spawn: spawn: hold:gc" });
+      const other = a.manager.get(second.json.sessionId as string)!;
+      const under = (s: Session) => childrenOf(a.manager, s)[0]!;
+      await until(a.manager, () => under(other)?.restedAs === "finished" && under(under(other))?.status === "running");
+      const grandchildren = [under(under(a.root)), under(under(other))];
+      for (const g of grandchildren) a.agents.close(g);
+      await quiet();
+      expect(parkedNotices(a.root)).toHaveLength(1);
+      expect(parkedNotices(other)).toHaveLength(1);
+      gateFor("gc").open();
+    });
+  });
+
+  describe("an unanswered question to the parent agent is a stop, not work to come (Joshua's ruling)", () => {
+    const CARD = (of: (name: string) => Session) => of("agent-2")?.status === "awaiting-input";
+    /** agent-1 reads the question and ends its turn on gate q, never answering. */
+    const ASK = call("ask", { question: "hold:q", to: "parent" });
+
+    it("none while it is being read, one once both are at rest, one more after a late answer", async () => {
+      const t = await held(`spawn: ${batch(call("wait_gate", { gate: "a" }), ASK)}`, () => reached.has("a"));
+      gateFor("a").open();
+      await until(t.manager, () => CARD(t.of) && t.of("agent-1").status === "running");
+      await quiet();
+      expect(notices(t.root)).toEqual([]);
+      expect(rootCalls()).toBe(t.calls);
+      gateFor("q").open();
+      await t.agents.idle();
+      expect(CARD(t.of)).toBe(true);
+      expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+      expect(rootCalls()).toBe(t.calls + 1);
+
+      await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: "msg: agent-2 | blue" });
+      await t.agents.idle();
+      expect(t.of("agent-2").restedAs).toBe("finished");
+      expect(notices(t.root)).toHaveLength(2);
+      expect(rootCalls()).toBe(t.calls + 2);
+      expect(parkedNotices(t.root)).toEqual([]);
+    });
+
+    it("the asker's own background process holds nothing: its end cannot wake it", async () => {
+      const t = await held(`spawn: ${batch(call("run_command", { command: CAT, background: true }), call("wait_gate", { gate: "a" }), ASK)}`, () => reached.has("a"));
+      gateFor("a").open();
+      await until(t.manager, () => CARD(t.of) && t.of("agent-1").status === "running");
+      gateFor("q").open();
+      await t.agents.idle();
+      expect(t.of("agent-2").backgroundRunning).toBe(1);
+      expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+      expect(rootCalls()).toBe(t.calls + 1);
+      const ended = tasksOf(t.of("agent-2")).whenEnded(tasksOf(t.of("agent-2")).all()[0]!.id, 10_000);
+      await endProcess(t.of("agent-2"));
+      await ended;
+      await quiet();
+      expect(CARD(t.of)).toBe(true);
+      expect(notices(t.root)).toHaveLength(1);
+      expect(t.root.queuedMessages).toEqual([]);
+    });
+
+    it("a parent agent that cannot take the question's turn is told of as stopped", async () => {
+      const t = await held(`spawn@opus: ${batch(call("wait_gate", { gate: "a" }), ASK)}`, () => reached.has("a"), "spawn@sonnet");
+      dropConfig(seeded.sonnet.id);
+      gateFor("a").open();
+      await until(t.manager, () => CARD(t.of));
+      await t.agents.idle();
+      expect(notices(t.root)).toEqual([`${STOPPED} ${NONE}]`]);
+      expect(rootCalls()).toBe(t.calls + 1);
+    });
+
+    it("an agent paused on its own question has not finished: its held notice waits for that turn", async () => {
+      const t = await held("spawn: hold:gc", working("agent-2"));
+      gateFor("q").open();
+      await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: batch(ASK) });
+      await until(t.manager, () => rested(t.root) && inbound(t.root).length === 1);
+      await post(t.app, `/session/${t.of("agent-2").id}/close`, {});
+      gateFor("gc").open();
+      await t.agents.idle();
+      expect(t.of("agent-1").status).toBe("awaiting-input");
+      expect(inbound(t.root).map((e) => e.inbound!.kind)).toEqual(["question"]);
+      expect(t.root.queuedMessages).toEqual([]);
+      await post(t.app, "/chat", { sessionId: t.root.id, text: "msg: agent-1 | blue" });
+      await t.agents.idle();
+      expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    });
+  });
+
+  it("a halted grandchild's background process holds nothing: its end cannot wake it", async () => {
+    const t = await held(`spawn: bg: ${CAT}`, (of) => of("agent-2")?.backgroundRunning === 1 && of("agent-2").restedAs === "finished");
+    gateFor("f").open();
+    const fail = () => post(t.app, "/chat", { sessionId: t.of("agent-2").id, text: "holdfail:f" });
+    await fail();
+    await fail();
+    await t.agents.idle();
+    expect(notices(t.root)).toEqual([]); // failed, but its process would still wake it
+    await fail();
+    expect(t.of("agent-2").status).toBe("halted");
+    await t.agents.idle();
+    expect(t.of("agent-2").backgroundRunning).toBe(1);
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("a middle agent whose model is gone cannot pass the end on: the root is told it stopped, and gets a turn", async () => {
+    const t = await held("spawn@opus: hold:gc", working("agent-2"), "spawn@sonnet");
+    dropConfig(seeded.sonnet.id);
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(t.of("agent-1").queuedMessages.map((q) => q.inbound?.kind)).toEqual(["finished"]);
+    expect(notices(t.root)).toEqual([`${STOPPED} ${NONE}]`]);
+    expect(parkedNotices(t.root)).toEqual([]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("the same agent, its child closed by a person: a parked finish, not a failure", async () => {
+    const t = await held("spawn@opus: hold:gc", working("agent-2"), "spawn@sonnet");
+    dropConfig(seeded.sonnet.id);
+    await post(t.app, `/session/${t.of("agent-2").id}/close`, {});
+    gateFor("gc").open();
+    await expectParked(t);
+  });
+
+  it("a process ending on an agent whose model is gone opens the root's turn", async () => {
+    const t = await held(`bg: ${CAT}`, (of) => of("agent-1").backgroundRunning === 1, "spawn@sonnet");
+    dropConfig(seeded.sonnet.id);
+    await endProcess(t.of("agent-1"));
+    await until(t.manager, () => notices(t.root).length > 0);
+    await t.agents.idle();
+    expect(notices(t.root)).toEqual([`${STOPPED} ${NONE}]`]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  describe("an end nobody chose, below an agent that cannot take its turn, still opens the root's", () => {
+    it("the agent between waits on an answer its parent never gave", async () => {
+      const middle = batch(spawn("hold:gc"), call("wait_gate", { gate: "a" }), call("ask", { question: "hold:q", to: "parent" }));
+      const t = await held(`spawn: ${middle}`, () => reached.has("a"));
+      gateFor("a").open();
+      gateFor("q").open();
+      await until(t.manager, () => t.of("agent-2").status === "awaiting-input" && inbound(t.of("agent-1")).length === 2 && rested(t.of("agent-1")));
+      await quiet();
+      expect(notices(t.root)).toEqual([]); // agent-3 is still at work
+      gateFor("gc").open();
+      await t.agents.idle();
+      expect(t.of("agent-2").status).toBe("awaiting-input");
+      expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+      expect(parkedNotices(t.root)).toEqual([]);
+      expect(rootCalls()).toBe(t.calls + 1);
+    });
+
+    for (const [how, last] of [
+      ["finishes", []],
+      ["asks it a question", [call("ask", { question: "which shade?", to: "parent" })]],
+    ] as const) {
+      it(`the agent between halted, and the one below it ${how}`, async () => {
+        const t = await held(`spawn: spawn: ${batch(call("wait_gate", { gate: "gc" }), ...last)}`, (of) => reached.has("gc") && of("agent-2").restedAs === "finished");
+        await halt(t, "agent-2");
+        expect(notices(t.root)).toEqual([]);
+        gateFor("gc").open();
+        await t.agents.idle();
+        expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+        expect(parkedNotices(t.root)).toEqual([]);
+        expect(rootCalls()).toBe(t.calls + 1);
+      });
+    }
+
+    // A close leaves nothing on the blocked agent; a Stop leaves a parked notice.
+    for (const act of ["close", "stop"] as const) {
+      it(`but a person's ${act} of what was below it is still told parked`, async () => {
+        const t = await held("spawn: spawn: hold:gc", (of) => working("agent-3")(of) && of("agent-2").restedAs === "finished");
+        await halt(t, "agent-2");
+        await post(t.app, `/session/${t.of("agent-3").id}/${act}`, act === "stop" ? { scope: "hard" } : {});
+        gateFor("gc").open();
+        await expectParked(t);
+        expect(parkedNotices(t.of("agent-2"))).toHaveLength(act === "stop" ? 1 : 0);
+      });
+    }
+
+    it("once told, it is old news: a later Stop by a person is parked", async () => {
+      const t = await held("spawn: spawn: hold:gc", (of) => working("agent-3")(of) && of("agent-2").restedAs === "finished");
+      await halt(t, "agent-2");
+      gateFor("gc").open();
+      await t.agents.idle();
+      expect(notices(t.root)).toHaveLength(1);
+      expect(rootCalls()).toBe(t.calls + 1);
+
+      await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: "spawn: hold:y" });
+      await until(t.manager, () => t.of("agent-4")?.status === "running" && t.of("agent-1").restedAs === "finished");
+      await post(t.app, `/session/${t.of("agent-4").id}/stop`, { scope: "hard" });
+      gateFor("y").open();
+      await t.agents.idle();
+      await quiet();
+      expect(parkedNotices(t.root)).toHaveLength(1);
+      expect(notices(t.root)).toHaveLength(1);
+      expect(rootCalls()).toBe(t.calls + 1);
+    });
+
+    it("a message its own parent sent a halted agent is no end: a close by a person is parked", async () => {
+      const t = await held(batch(spawn("hold:x"), spawn("say hi")), (of) => working("agent-2")(of) && rested(of("agent-3")));
+      await halt(t, "agent-3");
+      await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: "msg: agent-3 | try again" });
+      expect(t.of("agent-3").queuedMessages.map((q) => q.inbound?.kind)).toEqual(["message"]);
+      await post(t.app, `/session/${t.of("agent-2").id}/close`, {});
+      gateFor("x").open();
+      await expectParked(t);
+    });
+
+    it("nor is it to a notice held further up", async () => {
+      const t = await held(`spawn: ${batch(spawn("hold:x"), spawn("hold:y"))}`, (of) => working("agent-3")(of) && working("agent-4")(of));
+      gateFor("f").open();
+      gateFor("y").open();
+      await until(t.manager, () => rested(t.of("agent-4")) && rested(t.of("agent-2")) && notices(t.of("agent-2")).length === 1);
+      for (let i = 0; i < 3; i++) await post(t.app, "/chat", { sessionId: t.of("agent-4").id, text: "holdfail:f" });
+      expect(t.of("agent-4").status).toBe("halted");
+      await until(t.manager, () => notices(t.of("agent-2")).length === 4 && rested(t.of("agent-2")));
+      await post(t.app, "/chat", { sessionId: t.of("agent-2").id, text: "msg: agent-4 | try again" });
+      await quiet();
+      expect(t.of("agent-4").queuedMessages).toHaveLength(1);
+      await post(t.app, `/session/${t.of("agent-3").id}/close`, {});
+      gateFor("x").open();
+      await expectParked(t);
+    });
+
+    it("nor is the root's own message to the holder, when that is the blocked one", async () => {
+      const t = await held("spawn@opus: hold:gc", working("agent-2"), "spawn@sonnet");
+      dropConfig(seeded.sonnet.id);
+      t.agents.send(t.root, "agent-1", "how is it going?");
+      await quiet();
+      expect(t.of("agent-1").queuedMessages).toHaveLength(1);
+      await post(t.app, `/session/${t.of("agent-2").id}/close`, {});
+      gateFor("gc").open();
+      await expectParked(t);
+    });
+
+    it("an end stranded between two holds is still untold, so it opens the turn", async () => {
+      const middle = batch(spawn("spawn: hold:gc"), spawn("hold:y"));
+      const t = await held(middle, (of) => ["agent-2", "agent-3", "agent-4"].filter((n) => working(n)(of)).length === 2 && !!of("agent-4"));
+      const [parent, below, other] = [t.of("agent-2"), t.of("agent-4"), t.of("agent-3")];
+      expect(below.agentInfo?.parentSessionId).toBe(parent.id);
+      await halt(t, "agent-2");
+      gateFor("gc").open();
+      await until(t.manager, () => parent.queuedMessages.length === 1);
+      await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: "how is it going?" }); // settles, and is held again
+      await quiet();
+      expect(notices(t.root)).toEqual([]);
+      await post(t.app, `/session/${other.id}/close`, {});
+      gateFor("y").open();
+      await t.agents.idle();
+      expect(notices(t.root)).toHaveLength(1);
+      expect(rootCalls()).toBe(t.calls + 1);
+    });
+
+    it("a task still waiting for a slot when the hold begins is not old news: its agent's model going is an end to tell", async () => {
+      seed({ agentConcurrency: 1 });
+      const server = makeServer();
+      servers.push(server);
+      const { app, manager, agents } = server;
+      const task = batch(spawn("hold:x"), call("spawn_agent", { task: "say hi", model: "sonnet" }), call("wait_gate", { gate: "z" }));
+      const first = await post(app, "/chat", { text: `spawn: ${task}` });
+      const root = manager.get(first.json.sessionId as string)!;
+      const of = (name: string) => named(manager, name)!;
+      await until(manager, () => reached.has("z"));
+      dropConfig(seeded.sonnet.id);
+      gateFor("z").open();
+      await until(manager, () => of("agent-1").restedAs === "finished" && of("agent-2").status === "running");
+      await quiet();
+      expect(of("agent-3").status).toBe("queued");
+      expect(notices(root)).toEqual([]);
+      const calls = rootCalls();
+      await post(app, `/session/${of("agent-2").id}/close`, {}); // the slot frees, and agent-3 cannot use it
+      gateFor("x").open();
+      await agents.idle();
+      expect(of("agent-3").queuedMessages).toHaveLength(1);
+      expect(notices(root)).toEqual([`${DONE} ${NONE}]`]);
+      expect(rootCalls()).toBe(calls + 1);
+    });
+  });
+
+  it("a notice that opens a turn part-way up holds the ones above it, which then go as usual", async () => {
+    const t = await held("spawn@sonnet: spawn@opus: hold:gc", (of) => working("agent-3")(of) && of("agent-2").restedAs === "finished");
+    dropConfig(seeded.sonnet.id);
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(notices(t.of("agent-1"))).toEqual([expect.stringContaining('"agent-2" stopped on an error')]);
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(parkedNotices(t.root)).toEqual([]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("the child closing its own grandchild is work of its own: its settle sends the one notice, as usual", async () => {
+    const t = await held("spawn: hold:gc", working("agent-2"));
+    await post(t.app, "/chat", { sessionId: t.of("agent-1").id, text: batch(call("close_agent", { name: "agent-2" })) });
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+    expect(rootCalls()).toBe(t.calls + 1);
+  });
+
+  it("a message stranded on a failed grandchild's queue holds nothing: no turn is coming for it", async () => {
+    const t = await held("spawn: holdfail:gc", working("agent-2"));
+    t.agents.send(t.of("agent-1"), "agent-2", "one more thing");
+    gateFor("gc").open();
+    await t.agents.idle();
+    expect(t.of("agent-2").queuedMessages).toHaveLength(1);
+    expect(notices(t.of("agent-1"))[0]).toContain('"agent-2" stopped on an error');
+    expect(notices(t.root)).toEqual([`${DONE} ${NONE}]`]);
+  });
+
+  it("a turn still settling through its title ask counts as going, though its status reads idle", async () => {
+    seed();
+    const { app, manager } = makeServer();
+    titleGate = "title";
+    const chat = post(app, "/chat", { text: "hello" });
+    await until(manager, () => reached.has("title"));
+    const root = manager.list()[0]!;
+    expect(root.status).toBe("idle");
+    expect(root.engaged).toBe(true);
+    gateFor("title").open();
+    await chat;
+    expect(root.engaged).toBe(false);
   });
 });
 

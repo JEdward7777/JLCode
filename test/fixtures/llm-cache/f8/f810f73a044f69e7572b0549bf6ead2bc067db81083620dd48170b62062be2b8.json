@@ -1,0 +1,1 @@
+{"text":"\"agent-1\" is idle and ready for further instructions. Please provide the next task or details.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1745,"completionTokens":22,"totalTokens":1767,"cachedTokens":1664,"cacheWriteTokens":0,"costUsd":0.00015015}}

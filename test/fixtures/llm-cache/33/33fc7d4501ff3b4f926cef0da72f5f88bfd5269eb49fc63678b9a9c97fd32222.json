@@ -1,0 +1,1 @@
+{"text":"The sub-agent \"agent-1\" has finished its task and is currently idle.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1570,"completionTokens":18,"totalTokens":1588,"cachedTokens":1408,"cacheWriteTokens":0,"costUsd":0.0001407}}

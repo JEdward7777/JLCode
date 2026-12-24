@@ -33,7 +33,8 @@ export interface InboundMeta {
   /** The sender's agent name (`root`, `agent-2`). */
   from: string;
   /** `task`: the spawn's opening message; `message`: `send_message`;
-   *  `finished`: the completion notice a parent gets when a child goes idle;
+   *  `finished`: the completion notice a parent gets when a child, and
+   *  everything under it, has finished (D-129), or it failed or was stopped;
    *  `question`: a child's `ask(to: "parent")`, which its parent answers by
    *  replying with `send_message` (P9d, X-56 Q16); `mode`: the note that its
    *  parent agent changed its mode (`set_agent_mode`, P9f2) — never recorded in

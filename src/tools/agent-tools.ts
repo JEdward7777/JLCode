@@ -53,9 +53,9 @@ export function spawnAgentTool(): Tool {
         description:
           "Start a sub-agent: a separate agent that works on `task` in the background, in this same workspace, " +
           "with your permissions. Returns its name at once. Your turn then ends — do not wait or poll for it. " +
-          "When the sub-agent finishes a turn you are sent a notice; it does not send its results unless asked, " +
-          "so say in `task` what to report back with send_message, or ask it afterwards. Write `task` so it stands " +
-          "on its own: the sub-agent cannot see your conversation. `model` is a config name from list_models (an " +
+          "You are sent a notice when it, its own sub-agents and its background processes have all finished, or at once if it fails; " +
+          "it does not send its results unless asked, so say in `task` what to report back with send_message, or " +
+          "ask it afterwards. Write `task` so it stands on its own: the sub-agent cannot see your conversation. `model` is a config name from list_models (an " +
           "unambiguous model id also works); omit it to use your own model. `mode` makes the sub-agent stricter than you — \"ask\" (read-only) or " +
           "\"plan\" (markdown writes only) — never looser; omit it to give it your own mode.",
         parameters: {

@@ -273,6 +273,18 @@ describe("a background process's end wakes an idle agent (D-104, D-88)", () => {
     expect(events.some((e) => e.type === "queue" && e.queue.length > 0)).toBe(false);
   });
 
+  it("backgroundRunning counts an end that will be told: not one the agent or a Stop killed (D-129)", async () => {
+    for (const [reason, counted] of [["agent", 0], ["stop", 0], ["user", 1]] as const) {
+      const { session, reg, id } = await launched(SLEEP);
+      expect(session.backgroundRunning).toBe(1);
+      expect(session.engaged).toBe(true);
+      reg.kill(id, reason);
+      expect(session.backgroundRunning).toBe(counted); // signalled, not ended yet
+      await ended(reg, id);
+      expect(session.backgroundRunning).toBe(0);
+    }
+  });
+
   it("a foreground command sends none (G8)", async () => {
     const { driver, requests } = scripted((n) => (n === 1 ? toolCall("run_command", { command: "echo hi" }) : text("ok")));
     const { session, reg } = makeSession(driver);

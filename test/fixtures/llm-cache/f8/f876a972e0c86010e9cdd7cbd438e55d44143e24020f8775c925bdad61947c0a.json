@@ -1,0 +1,1 @@
+{"text":"","toolCalls":[{"id":"call_1jmeAk7COMYsj0gcasIG7HXe","type":"function","function":{"name":"list_models","arguments":"{}"}}],"finishReason":"tool_calls","provider":"OpenAI","usage":{"promptTokens":1250,"completionTokens":10,"totalTokens":1260,"cachedTokens":0,"cacheWriteTokens":0,"costUsd":0.0001935}}

@@ -1,0 +1,1 @@
+{"text":"The secret word has been sent to the sub-agent.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1148,"completionTokens":12,"totalTokens":1160,"cachedTokens":1024,"cacheWriteTokens":0,"costUsd":0.0001026}}

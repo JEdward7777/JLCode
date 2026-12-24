@@ -1,0 +1,1 @@
+{"text":"The sub-agent \"agent-1\" has received the color GREEN and will continue its task.","toolCalls":[],"finishReason":"stop","provider":"OpenAI","usage":{"promptTokens":1496,"completionTokens":20,"totalTokens":1516,"cachedTokens":1408,"cacheWriteTokens":0,"costUsd":0.0001308}}
