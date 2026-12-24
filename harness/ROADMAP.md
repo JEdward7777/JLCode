@@ -3374,6 +3374,20 @@ view (SPEC §19).
   a reply with no decision, and a hung stream (fake driver, 40 ms interval). Add the timeout's case there when it
   lands. Live check (paid, so ask Joshua first): on a Flex config `config set <n> --command-watchdog 1`, run a
   ~5-min `sleep`, and read `/conversation/<id>/journal` for armed → asking → answered within a minute or two.
+  **Confirmed cause of a failed ask (2026-12-24, seen live; fix OPEN, Joshua: not now).** The new journal trail caught
+  it on a sub-agent (`cv_512c6eb9c465~ag_94f8f865f016`, `openai/gpt-6.1-sol:online`, `openai/flex` only): armed 20:37:11Z,
+  fired on time at 21:07:11Z, then failed after 774 ms with OpenRouter 400 *"No tool output found for function call
+  call_…"*, kept, re-armed for another 30 min. The command was a test in an endless loop, so the sub-agent stayed stuck,
+  and its parent with it (a `read_file` `wait: "forever"` on a file that sub-agent writes). **Why:** `askWatchdog` sends
+  `this.wire()` plus a user message, but the watched `run_command` is by definition still pending, so the history has an
+  assistant tool call with no tool result (the D-84 shape; H-20(e) had already noted it). OpenAI rejects that, so there
+  the ask should fail **every** time, not now and then: re-arming never helps, and the watchdog can't stop anything. Other
+  providers not checked. It may also explain the 2026-12-03 silence: that build swallowed a thrown ask without a trace,
+  which fits "no journal entry, spend unmoved" (guess, not confirmed). **Fix idea:** in the ask's own copy of the messages,
+  give every unanswered call in the batch a placeholder result ("still running"), never written to the log; and surface a
+  failed ask in the UI, since "keep" on error hides a dead watchdog. The timeout above is still wanted, but would not have
+  helped here. **Testing:** the fake driver accepts any history, which is why the free tier missed this: make it reject
+  an unanswered tool call, then pin the ask with one pending call and with several.
 - **H-36 — small X-66a leftovers.** Found 2026-12-03 by the X-66a R2 review. **OPEN.** (a) Under a stalled index (D-46)
   `flushDurable` swallows the rejection, so a root created and x'd in this process can still have its index row queued;
   reopening it reads the index from disk, `ownFolder` says "not ours", and no open mark is written, so after the retry lands
