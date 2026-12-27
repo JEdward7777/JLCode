@@ -2928,12 +2928,16 @@ export class Session {
     if (this.status === "awaiting-persistence") {
       throw new Error("Session is stopped: a conversation record could not be saved. Retry or discard it first.");
     }
-    if (
-      this.status === "awaiting-approval" ||
-      this.status === "awaiting-input" ||
-      this.status === "awaiting-compaction"
-    ) {
-      throw new Error("Session is waiting for input; resolve it before sending.");
+    // Named apart: "waiting for input" over an approval sends you hunting for a
+    // question nobody asked (X-21).
+    if (this.status === "awaiting-approval") {
+      throw new Error("Session is waiting for you to approve or deny a tool call; decide that before sending.");
+    }
+    if (this.status === "awaiting-input") {
+      throw new Error("Session is waiting for an answer to its question; answer it before sending.");
+    }
+    if (this.status === "awaiting-compaction") {
+      throw new Error("Session is waiting for you to compact or skip; choose one before sending.");
     }
     if (this.status === "running") throw new SessionBusyError();
   }

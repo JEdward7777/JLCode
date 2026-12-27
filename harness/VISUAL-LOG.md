@@ -2447,3 +2447,15 @@ still cell-for-cell HEAD's at 1280 and 390, and a wide one scrolls in place (217
 that is asserted, not seen. A real phone's on-screen keyboard over the composer. Firefox at a phone width.
 Emoji glyphs in the per-message tools render as boxes in this headless Chromium (no emoji font) — pre-existing, not
 the layout.
+
+## X-21 — a failed approve/answer, posed in a real browser · 2026-12-27 · ✅ after two fixes
+
+[`visual/x21-card-back.png`](visual/x21-card-back.png) · [`visual/x21-reply-lost.png`](visual/x21-reply-lost.png)
+
+`peek up`, then a CDP script that wrapped the page's `fetch` to fail three ways over a pending `write_file` approval:
+- **POST never sent:** the card comes back, same request id, "Your approval was not applied", the note back in the composer.
+- **POST and the state re-read both fail:** the card comes back from the local copy, "may not have arrived".
+- **POST lands, reply lost:** no card, "the request you responded to is no longer waiting"; the file was written once.
+- The question card: dropped, back, answered.
+
+**Fixed by looking:** the note was lost when both requests failed; and "not applied" stayed up after the retry worked.

@@ -1536,12 +1536,19 @@ export function createServer(deps: ServerDeps): {
     return c.json({ records: deps.debugJournal.read(c.req.param("id")) });
   });
 
-  // Resolve a pending approval: {approve: bool, editedArgs?, reason?, note?} (D-16/D-51).
+  // A decision names the request it was made on (X-21): one that arrives late or
+  // twice must not land on whatever is pending by then. Absent is allowed — a
+  // plain-text frontend may not track ids — but anything present must match.
+  // Checked after the body is read, with nothing awaited before it is applied.
+  const staleRequest = (sent: unknown, pending: { id: string } | undefined): boolean =>
+    sent !== undefined && sent !== pending?.id;
+
+  // Resolve a pending approval: {approve: bool, requestId?, editedArgs?, reason?, note?} (D-16/D-51).
   app.post("/session/:id/approve", async (c) => {
     const session = manager.get(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
-    if (session.status !== "awaiting-approval") return c.json({ error: "not awaiting approval" }, 409);
     const body = (await c.req.json().catch(() => ({}))) as {
+      requestId?: unknown;
       approve?: unknown;
       editedArgs?: unknown;
       reason?: unknown;
@@ -1549,6 +1556,10 @@ export function createServer(deps: ServerDeps): {
       addRoot?: unknown;
       learned?: unknown;
     };
+    if (session.status !== "awaiting-approval") return c.json({ error: "not awaiting approval" }, 409);
+    if (staleRequest(body.requestId, session.awaitingApproval)) {
+      return c.json({ error: "that approval request is no longer pending", code: "stale-request" }, 409);
+    }
     await session.approve({
       approve: body.approve !== false,
       note: typeof body.note === "string" ? body.note : undefined,
@@ -1573,8 +1584,11 @@ export function createServer(deps: ServerDeps): {
   app.post("/session/:id/answer", async (c) => {
     const session = manager.get(c.req.param("id"));
     if (!session) return c.json({ error: "no such session" }, 404);
+    const body = (await c.req.json().catch(() => ({}))) as { requestId?: unknown; text?: unknown; answers?: unknown };
     if (session.status !== "awaiting-input") return c.json({ error: "not awaiting input" }, 409);
-    const body = (await c.req.json().catch(() => ({}))) as { text?: unknown; answers?: unknown };
+    if (staleRequest(body.requestId, session.awaitingInput)) {
+      return c.json({ error: "that question is no longer pending", code: "stale-request" }, 409);
+    }
     let payload: string | AskUserAnswer[];
     if (typeof body.text === "string") {
       payload = body.text;

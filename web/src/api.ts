@@ -854,6 +854,9 @@ export async function sendChat(
 export async function approve(
   id: string,
   decision: {
+    /** The request on the card that was clicked (X-21): the server refuses the
+     *  decision if something else is pending by the time it arrives. */
+    requestId: string;
     approve: boolean;
     editedArgs?: Record<string, unknown>;
     addRoot?: boolean | string;
@@ -901,9 +904,13 @@ export async function setTitle(id: string, title: string): Promise<void> {
   await postJson(`session/${id}/title`, { title });
 }
 
-/** Answer a pending ask_user (D-18): a single string, or per-question answers. */
-export async function answer(id: string, payload: string | AskAnswer[]): Promise<void> {
-  await postJson(`session/${id}/answer`, typeof payload === "string" ? { text: payload } : { answers: payload });
+/** Answer a pending ask_user (D-18): a single string, or per-question answers.
+ *  `requestId` names the question on the card, as in `approve` (X-21). */
+export async function answer(id: string, requestId: string, payload: string | AskAnswer[]): Promise<void> {
+  await postJson(`session/${id}/answer`, {
+    requestId,
+    ...(typeof payload === "string" ? { text: payload } : { answers: payload }),
+  });
 }
 
 /** Switch capability mode and/or approval policy for the session (D-07/D-08). */

@@ -216,6 +216,70 @@ describe("dev server — approval flow", () => {
     expect(res.json.reply).toBe("Wrote it.");
     expect(fs.readFileSync(path.join(root, "out.txt"), "utf8")).toBe("from the agent");
   });
+
+  // X-21: a decision is addressed to the request it was made on.
+  function twoWritesApp() {
+    let n = 0;
+    const driver: LlmDriver = {
+      async *streamChat(): AsyncGenerator<StreamEvent> {
+        if (n++ > 0) {
+          yield { type: "text", delta: "Done." };
+          yield { type: "finish", reason: "stop" };
+          return;
+        }
+        for (const [index, name] of ["one.txt", "two.txt"].entries()) {
+          yield { type: "tool_call", index, id: `c${index}`, name: "write_file", argsDelta: JSON.stringify({ path: name, content: name }) };
+        }
+        yield { type: "finish", reason: "tool_calls" };
+      },
+    };
+    return createServer({
+      resolveConfig: () => config,
+      store,
+      workingDir: root,
+      newSession: (c, conversation) =>
+        new Session({
+          config: c,
+          driver,
+          tools: new ToolRegistry(fileTools()),
+          sandbox: new Sandbox([root]),
+          gate: new ModeApprovalGate("code", "manual"),
+          conversation,
+        }),
+      version: "0.0.0",
+    }).app;
+  }
+
+  it("a repeated approval is refused instead of approving the next call", async () => {
+    const app = twoWritesApp();
+    const first = await post(app, "/chat", { text: "write both" });
+    const id = first.json.sessionId as string;
+    const requestId = first.json.approvalRequest.id as string;
+
+    const both = await Promise.all([
+      post(app, `/session/${id}/approve`, { approve: true, requestId }),
+      post(app, `/session/${id}/approve`, { approve: true, requestId }),
+    ]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    const late = await post(app, `/session/${id}/approve`, { approve: true, requestId });
+    expect(late.status).toBe(409);
+    expect(late.json.code).toBe("stale-request");
+    expect(fs.existsSync(path.join(root, "one.txt"))).toBe(true);
+    expect(fs.existsSync(path.join(root, "two.txt"))).toBe(false);
+
+    const state = (await (await app.request(`/session/${id}/state`)).json()) as Record<string, any>;
+    expect(state.approvalRequest.args.path).toBe("two.txt");
+    const ok = await post(app, `/session/${id}/approve`, { approve: true, requestId: state.approvalRequest.id });
+    expect(ok.json.status).toBe("idle");
+    expect(fs.existsSync(path.join(root, "two.txt"))).toBe(true);
+  });
+
+  it("a message sent over an approval says it is an approval that is waiting", async () => {
+    const app = toolApp();
+    const first = await post(app, "/chat", { text: "write out.txt" });
+    const refused = await post(app, "/chat", { text: "hello?", sessionId: first.json.sessionId });
+    expect(refused.json.error).toContain("approve or deny");
+  });
 });
 
 describe("dev server — mode/approval controls (D-07/D-08)", () => {
@@ -328,6 +392,17 @@ describe("dev server — ask_user answers (D-18)", () => {
     const conv = (await (await app.request(`/session/${id}`)).json()) as { entries: Array<Record<string, any>> };
     const tool = conv.entries.find((e) => e.type === "tool")!;
     expect(tool.content).toContain("Store — Which store?: postgres");
+  });
+
+  it("/answer refuses an answer to a question that is not the pending one (X-21)", async () => {
+    const app = askApp();
+    const first = await post(app, "/chat", { text: "configure" });
+    const id = first.json.sessionId as string;
+    const stale = await post(app, `/session/${id}/answer`, { requestId: "ask_old", text: "x" });
+    expect(stale.status).toBe(409);
+    expect(stale.json.code).toBe("stale-request");
+    const ok = await post(app, `/session/${id}/answer`, { requestId: first.json.question.id, text: "x" });
+    expect(ok.json.status).toBe("idle");
   });
 
   // D-72: the escape has to survive the wire, not just the card.

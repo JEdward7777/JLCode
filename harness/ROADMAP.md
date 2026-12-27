@@ -24,6 +24,12 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-27 (X-21 ✅ — a failed approve/answer no longer strands the session, and a decision names its request).** **Next free ids: D-131, X-75, H-56.**
+>
+> D-130. The browser re-reads the settled state after a failed approve/answer/compact/continue POST, and `/approve` and
+> `/answer` take a `requestId` and 409 (`stale-request`) on a mismatch. **Next: X-63, the pull-out terminal** — Joshua
+> settled its design on 2026-12-27 (see the X-63 row in DECISIONS); build it.
+
 > **Resume block — 2026-12-24 (X-73 ✅ — a parent agent is told "finished" once, when everything under the child is at a stop).** **Next free ids: D-130, X-75, H-56.**
 >
 > From Joshua's `cv_512c6eb9c465`: a coordinator sub-agent going idle over its own running sub-agent kept waking a
@@ -1213,7 +1219,7 @@ browser across all four surfaces (`VISUAL-LOG.md`). Carries the **re-sync seam**
 `GET /session/:id/state` + `resync(id)` — since retry's own failed-POST path has the same
 "did that land?" problem; see the correction in the X-21 row.
 
-**Filed 2026-08-04: X-21 — a failed approve/answer POST strands the browser out of sync with the
+**✅ DONE 2026-12-27 (D-130). Filed 2026-08-04: X-21 — a failed approve/answer POST strands the browser out of sync with the
 session.** From real use (Joshua, session `sess_f430000fc69c`): a network error while resolving an
 approval, then every subsequent message bounced with *"Session is waiting for input; resolve it
 before sending."* and no card on screen to resolve. The server was right and the browser was wrong.

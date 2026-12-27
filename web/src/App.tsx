@@ -8,6 +8,7 @@ import { createBlipper } from "./blip";
 import { createSpeaker, newAutoReadMemory, plainText, stepAutoRead } from "./tts";
 import { copySource, copyText } from "./clipboard";
 import { pathToLeaf, childrenOf, leafOf } from "./tree";
+import { afterFailedDecision } from "./pause";
 import { composerBusy, hungFor, needsViewResync, turnActive } from "./session-state";
 import { waitStatusText, waitStatusTitle, type ActiveWait } from "./wait-status";
 import { fitModelLabel, MODEL_CHIP_SHORT_CHARS } from "./model-label";
@@ -138,6 +139,7 @@ import {
   applyDescriptor,
   applyState,
   applyViewState,
+  restorePause,
   isUnresumable,
   nextFocus,
   type LiveAssistant,
@@ -189,7 +191,9 @@ type SliceAction =
   | { t: "view-state"; id: string; state: SessionState }
   | { t: "patch"; id: string; patch: Partial<SessionSlice> }
   // Hand refused text back to the composer — unless something was typed since.
-  | { t: "restore-input"; id: string; text: string };
+  | { t: "restore-input"; id: string; text: string }
+  // Put back an optimistically cleared card (X-21) — see `restorePause`.
+  | { t: "restore-pause"; id: string; card: Parameters<typeof restorePause>[1] };
 
 /** A read-only look at a persisted conversation (X-12). Deliberately *not* a
  *  slice: a peek has no `Session` behind it, no rail card, and no event stream —
@@ -256,6 +260,11 @@ function slicesReducer(state: SliceMap, action: SliceAction): SliceMap {
       const slice = state[action.id];
       if (!slice) return state;
       return { ...state, [action.id]: { ...slice, input: restoredInput(slice.input, action.text) } };
+    }
+    case "restore-pause": {
+      const slice = state[action.id];
+      if (!slice) return state;
+      return { ...state, [action.id]: restorePause(slice, action.card) };
     }
   }
 }
@@ -1054,6 +1063,32 @@ export function App() {
     [notify],
   );
 
+  /**
+   * Re-read the session's settled state and believe it over our own copy.
+   * Returns it, or null when the re-read failed too.
+   *
+   * The seam for every "my POST didn't land" recovery (X-21/D-57). A failed
+   * request leaves the browser holding a guess: it may have been applied with
+   * only the reply lost, or never have arrived at all, and the two are
+   * indistinguishable from here. So don't reason about it — ask. The server's
+   * settled state is the only honest answer, and restoring a *local* copy
+   * instead would risk resurrecting a card the session already consumed.
+   */
+  const resync = useCallback(
+    async (id: string): Promise<SessionState | null> => {
+      try {
+        const state = await apiSessionState(id);
+        foldState(id, state);
+        return state;
+      } catch {
+        // The connection is properly down, and the SSE bus will deliver a fresh
+        // roster when it returns. Leave the notice up.
+        return null;
+      }
+    },
+    [foldState],
+  );
+
   // Compaction control (D-27, P6c): resolve a pending pre-send pause (Compact /
   // Skip), or compact on demand (the manual/suggest "Compact now" button).
   const doCompact = useCallback(
@@ -1064,9 +1099,10 @@ export function App() {
       } catch (err) {
         if (onMissing(id, "compact", err)) return;
         dispatch({ t: "patch", id, patch: { notice: (err as Error).message, working: false } });
+        await resync(id); // the card we cleared may still be pending (X-21)
       }
     },
-    [onMissing],
+    [onMissing, resync],
   );
 
   // Resume a turn paused on the tool-round budget (D-79). Optimistic: clear the
@@ -1078,8 +1114,9 @@ export function App() {
       await apiContinue(id, { dontAskAgain });
     } catch (err) {
       dispatch({ t: "patch", id, patch: { notice: (err as Error).message, working: false } });
+      await resync(id); // as in doCompact
     }
-  }, []);
+  }, [resync]);
 
   // Persistence recovery (D-46): retry the stalled writes, or discard them. The
   // session only leaves `awaiting-persistence` if the retry actually lands, so a
@@ -1115,36 +1152,45 @@ export function App() {
         addRoot?: boolean | string;
         learned?: LearnAnswers;
       },
+      request: ApprovalRequest,
     ) => {
       // Anything sitting in the composer rides along with the decision (D-51):
       // the pause is an opening to say something, without the queue's wait.
       const note = (slices[id]?.input ?? "").trim();
       hushSpeech(); // you have answered the thing being read out (X-13)
-      dispatch({ t: "patch", id, patch: { pendingApproval: null, working: true, ...(note ? { input: "" } : {}) } });
+      dispatch({ t: "patch", id, patch: { pendingApproval: null, working: true, notice: null, ...(note ? { input: "" } : {}) } });
       try {
-        await apiApprove(id, { ...decision, ...(note ? { note } : {}) });
+        await apiApprove(id, { ...decision, requestId: request.id, ...(note ? { note } : {}) });
       } catch (err) {
+        // The card was cleared optimistically; whether it comes back is the
+        // server's call, not ours (X-21).
         dispatch({ t: "patch", id, patch: { notice: (err as Error).message, working: false } });
+        const state = await resync(id);
+        const { notice, returnText } = afterFailedDecision(err, "approval", request.id, state);
+        dispatch({ t: "patch", id, patch: { notice } });
+        if (!state) dispatch({ t: "restore-pause", id, card: { approval: request } });
+        if (note && returnText) dispatch({ t: "restore-input", id, text: note });
       }
     },
-    [slices, hushSpeech],
+    [slices, hushSpeech, resync],
   );
 
-  // The card is cleared optimistically, so a rejected answer has to put it back
-  // — otherwise the question is gone and the session sits awaiting-input with no
-  // way to answer it. Only reachable since D-72 gave `answer()` a refusal at all
-  // (a blank `required` question), which is what turned this up.
+  // As above: a refused answer (a blank `required` question, D-72) or a lost
+  // one must not leave the session awaiting input with nothing to answer.
   const submitAnswer = useCallback(async (id: string, answers: AskAnswer[], asked: AskUserRequest) => {
     // Answering is one of the things that stops the reading (D-70e): the pause
     // was read aloud, and you have just dealt with it.
     hushSpeech();
-    dispatch({ t: "patch", id, patch: { pendingAsk: null, working: true } });
+    dispatch({ t: "patch", id, patch: { pendingAsk: null, working: true, notice: null } });
     try {
-      await apiAnswer(id, answers);
+      await apiAnswer(id, asked.id, answers);
     } catch (err) {
-      dispatch({ t: "patch", id, patch: { notice: (err as Error).message, working: false, pendingAsk: asked } });
+      dispatch({ t: "patch", id, patch: { notice: (err as Error).message, working: false } });
+      const state = await resync(id);
+      dispatch({ t: "patch", id, patch: { notice: afterFailedDecision(err, "answer", asked.id, state).notice } });
+      if (!state) dispatch({ t: "restore-pause", id, card: { ask: asked } });
     }
-  }, [hushSpeech]);
+  }, [hushSpeech, resync]);
 
   /** Set `id`'s cap. `from` is the pane the click came from — a banner
    *  raising an ancestor's cap (X-64b) — where its notice clears and any
@@ -1171,25 +1217,6 @@ export function App() {
     },
     [notify],
   );
-
-  /**
-   * Re-read the session's settled state and believe it over our own copy.
-   *
-   * The seam for every "my POST didn't land" recovery (X-21/D-57). A failed
-   * request leaves the browser holding a guess: it may have been applied with
-   * only the reply lost, or never have arrived at all, and the two are
-   * indistinguishable from here. So don't reason about it — ask. The server's
-   * settled state is the only honest answer, and restoring a *local* copy
-   * instead would risk resurrecting a card the session already consumed.
-   */
-  const resync = useCallback(async (id: string) => {
-    try {
-      foldState(id, await apiSessionState(id));
-    } catch {
-      // The re-sync itself failed — the connection is properly down, and the SSE
-      // bus will deliver a fresh roster when it returns. Leave the notice up.
-    }
-  }, []);
 
   // Re-attempt the current turn (D-57). Clearing the notice first matters: the
   // error we are retrying is the only thing on screen saying anything is wrong,
@@ -2286,6 +2313,7 @@ function ChatPane({
   onResolveApproval: (
     id: string,
     d: { approve: boolean; editedArgs?: Record<string, unknown>; addRoot?: boolean | string; learned?: LearnAnswers },
+    request: ApprovalRequest,
   ) => void;
   onSubmitAnswer: (id: string, answers: AskAnswer[], asked: AskUserRequest) => void;
   onChangeCap: (id: string, v: number | null, from?: string) => void;
@@ -2572,8 +2600,15 @@ function ChatPane({
             line says what the turn is doing while it is waiting. */}
         {slice.wait ? <WaitLine wait={slice.wait} /> : slice.working && <div className="working">{workWord}</div>}
         {slice.tasks.length > 0 && <TasksPanel tasks={slice.tasks} onKill={(taskId) => onKillTask(id, taskId)} />}
-        {slice.pendingApproval && <ApprovalCard request={slice.pendingApproval} onResolve={(d) => onResolveApproval(id, d)} />}
-        {slice.pendingAsk && <AskForm request={slice.pendingAsk} onSubmit={(answers) => onSubmitAnswer(id, answers, slice.pendingAsk!)} />}
+        {/* Keyed by request (X-21): the next one must not inherit this one's edits. */}
+        {slice.pendingApproval && (
+          <ApprovalCard
+            key={slice.pendingApproval.id}
+            request={slice.pendingApproval}
+            onResolve={(d) => onResolveApproval(id, d, slice.pendingApproval!)}
+          />
+        )}
+        {slice.pendingAsk && <AskForm key={slice.pendingAsk.id} request={slice.pendingAsk} onSubmit={(answers) => onSubmitAnswer(id, answers, slice.pendingAsk!)} />}
         {/* Persistence fault outranks the other cards: nothing else can proceed
             until the disk problem is resolved (D-46). */}
         {slice.persistenceFault && (

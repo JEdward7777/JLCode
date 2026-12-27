@@ -312,6 +312,23 @@ export function applyState(s: SessionSlice, state: SessionState): SessionSlice {
 }
 
 /**
+ * Put back a card cleared optimistically, when the POST failed **and** so did
+ * the re-read (X-21). Only while the bus's last word is still that pause and
+ * no other card is up; a decision that did land after all is refused by its
+ * request id, so a card restored in error can do no harm.
+ */
+export function restorePause(
+  s: SessionSlice,
+  card: { approval: ApprovalRequest } | { ask: AskUserRequest },
+): SessionSlice {
+  if (s.pendingApproval || s.pendingAsk) return s;
+  if ("approval" in card) {
+    return s.status === "awaiting-approval" ? { ...s, working: false, pendingApproval: card.approval } : s;
+  }
+  return s.status === "awaiting-input" ? { ...s, working: false, pendingAsk: card.ask } : s;
+}
+
+/**
  * Fold **only** the view/model fields of a settled state (P9b): which config
  * governs the branch in view, the running config, a pending pick and a deleted
  * config. For the re-read an `active-leaf`/`config` event triggers — that read
