@@ -29,6 +29,8 @@ export interface JlcodePaths {
   /** Process output, `processes/<conversation-id>/<process-id>/*.log` (D-104).
    *  Created on demand by the `ProcessStore`, not by `ensurePaths`. */
   readonly processesDir: string;
+  /** Last screens of the pull-out terminals, one per thread (X-63). */
+  readonly terminalsDir: string;
 }
 
 type Env = Record<string, string | undefined>;
@@ -60,6 +62,7 @@ export function resolvePaths(env: Env = process.env): JlcodePaths {
     logsDir: path.join(dataDir, "logs"),
     modelsCacheFile: path.join(dataDir, "models.json"),
     processesDir: path.join(dataDir, "processes"),
+    terminalsDir: path.join(dataDir, "terminals"),
   };
 }
 

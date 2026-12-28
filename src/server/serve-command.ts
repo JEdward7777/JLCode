@@ -26,6 +26,7 @@ import { parseArgs, flagString } from "../util/args.js";
 import { readSecret } from "../util/prompt.js";
 import { createServer } from "./server.js";
 import { startNodeServer } from "./node-adapter.js";
+import { TerminalStore } from "../terminal/terminal.js";
 import { createShutdown } from "./shutdown.js";
 import { randomBytes } from "node:crypto";
 import {
@@ -221,6 +222,12 @@ export async function runServe(args: string[]): Promise<number> {
     oneHitToken = randomToken();
     auth = createAuthGuard({ secrets, oneHitToken });
   }
+  // The pull-out terminals (X-63): the person's shells, one per thread.
+  const terminals = new TerminalStore({
+    dir: paths.terminalsDir,
+    cwd,
+    onError: (context, err) => log.warn(context, { err }),
+  });
   // eslint-disable-next-line prefer-const
   let closeServer = (): void => {};
   const { app, manager, restoreLive } = createServer({
@@ -232,6 +239,7 @@ export async function runServe(args: string[]): Promise<number> {
     listConfigs: () => loadConfig(paths).modelConfigs,
     store,
     debugJournal,
+    terminals,
     workingDir: cwd,
     version: getVersion(),
     onShutdown: () => setTimeout(() => closeServer(), 100),
@@ -323,7 +331,7 @@ export async function runServe(args: string[]): Promise<number> {
     // proxy also tears it down cleanly.
     flush: async () => {
       await connector?.close();
-      return Promise.all([store.flush(), debugJournal.flush(), mcp.close()]);
+      return Promise.all([store.flush(), debugJournal.flush(), mcp.close(), terminals.closeAll()]);
     },
     onError: (err) => {
       log.error("shutdown: unwritten records were lost", { err });

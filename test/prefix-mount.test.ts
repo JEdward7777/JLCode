@@ -232,6 +232,29 @@ describe("bus re-open backoff (pure)", () => {
     h.bus.close();
   });
 
+  it("whileOnPage closes when the page is left, opens again if it comes back, and lets go for good", () => {
+    const on: Record<string, (e: any) => void> = {};
+    const page = {
+      addEventListener: (type: string, f: any) => void (on[type] = f),
+      removeEventListener: (type: string) => void delete on[type],
+    };
+    const made: { closed: number }[] = [];
+    const held = api.whileOnPage(() => {
+      const it = { closed: 0, close: () => void it.closed++ };
+      made.push(it);
+      return it;
+    }, page as never);
+    on.pageshow!({ persisted: false }); // the first load says so too
+    expect(made).toHaveLength(1);
+    on.pagehide!({ persisted: true });
+    expect(made[0]!.closed).toBe(1);
+    on.pageshow!({ persisted: true });
+    expect(made).toHaveLength(2);
+    held.close();
+    expect(made.map((m) => m.closed)).toEqual([1, 1]);
+    expect(Object.keys(on)).toEqual([]);
+  });
+
   it("close cancels a pending re-open and silences the old source", async () => {
     const h = harness();
     h.made[0]!.fail(2);

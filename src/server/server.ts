@@ -8,7 +8,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
 import type { ApprovalPolicy, CompactionTrigger, Mode, ModelConfig } from "../config/types.js";
 import { APPROVAL_POLICIES, MODES } from "../config/types.js";
@@ -30,6 +30,7 @@ import { AgentCoordinator } from "../session/agents.js";
 import type { Session } from "../session/session.js";
 import type { AuthGuard } from "./auth.js";
 import type { Logger } from "../logger.js";
+import { DEFAULT_COLS, DEFAULT_ROWS, parseSize, type TerminalStore, type TerminalViewer } from "../terminal/terminal.js";
 import { registerModelManager, type ModelManagerDeps } from "./config-routes.js";
 
 export interface ServerDeps {
@@ -78,6 +79,8 @@ export interface ServerDeps {
   /** Optional: the model manager's store access (X-62). Omitted → no
    *  `/model-config*` routes (the dialog's gear is hidden). */
   modelManager?: ModelManagerDeps;
+  /** Optional: the pull-out terminals (X-63). Omitted → its routes 404. */
+  terminals?: TerminalStore;
 }
 
 const STATIC_TYPES: Record<string, string> = {
@@ -243,11 +246,13 @@ function wireEvent(e: SessionEvent, convId: string): unknown {
 
 /** A session's roster descriptor for the multiplexed bus (D-43): identity + its
  *  current settled state, so the rail can draw a badge without loading the tree. */
-function sessionDescriptor(session: Session): Record<string, unknown> {
+function sessionDescriptor(session: Session, state: Record<string, unknown>): Record<string, unknown> {
   // `agent` places a sub-agent under its parent (D-88) — the rail nests by it
   // (P9e). A child is linked just after it joins the bag, so its `added` frame
   // has none yet; the `agent` event that follows supplies it.
-  return { id: session.id, model: session.config.model, agent: session.agentInfo ?? null, state: stateOf(session) };
+  // `live` is the reply being streamed: the frames that follow this one carry
+  // only what is added to it.
+  return { id: session.id, model: session.config.model, agent: session.agentInfo ?? null, live: session.liveReply, state };
 }
 
 
@@ -274,7 +279,7 @@ function missingView(err: ModelConfigMissingError | undefined): Record<string, u
 }
 
 /** Build the response describing the session's current settled state. */
-function stateOf(session: Session): Record<string, unknown> {
+function settledState(session: Session): Record<string, unknown> {
   const entries = session.conversation.entries;
   const lastAssistant = [...entries].reverse().find((e) => e.type === "assistant");
   const budget = session.compactionBudget();
@@ -361,6 +366,10 @@ export function createServer(deps: ServerDeps): {
 } {
   const app = new Hono();
   const manager = new SessionManager();
+  /** The settled state as the browser gets it: the session's own, and whether
+   *  its terminal panel is open (X-63) — absent when this server has none. */
+  const stateOf = (session: Session): Record<string, unknown> =>
+    deps.terminals ? { ...settledState(session), terminalOpen: deps.terminals.isShown(session.conversation.id) } : settledState(session);
   const listConfigs = (): ModelConfig[] => {
     if (deps.listConfigs) return deps.listConfigs();
     const only = deps.resolveConfig();
@@ -898,15 +907,22 @@ export function createServer(deps: ServerDeps): {
             // session that has just been removed has no entries left to ship.
             event: wireEvent(frame.event, manager.get(frame.sessionId)?.conversation.id ?? ""),
           });
-        else if (frame.kind === "added") queue.push({ type: "session-added", session: sessionDescriptor(frame.session) });
+        else if (frame.kind === "added") queue.push({ type: "session-added", session: sessionDescriptor(frame.session, stateOf(frame.session)) });
         else queue.push({ type: "session-removed", sessionId: frame.sessionId });
+        bump();
+      });
+      // The person exited a thread's shell (X-63): its panel closes on every
+      // page, whichever thread that page is showing.
+      const unsubDone = deps.terminals?.onDone((thread) => {
+        for (const s of manager.list()) if (s.conversation.id === thread) queue.push({ type: "terminal-closed", sessionId: s.id });
         bump();
       });
       stream.onAbort(() => {
         unsub();
+        unsubDone?.();
         bump();
       });
-      queue.push({ type: "roster", sessions: manager.list().map(sessionDescriptor) });
+      queue.push({ type: "roster", sessions: manager.list().map((s) => sessionDescriptor(s, stateOf(s))) });
       try {
         while (!stream.aborted) {
           while (queue.length > 0) await stream.writeSSE({ data: JSON.stringify(queue.shift()) });
@@ -915,6 +931,7 @@ export function createServer(deps: ServerDeps): {
         }
       } finally {
         unsub();
+        unsubDone?.();
       }
     });
   });
@@ -1115,6 +1132,93 @@ export function createServer(deps: ServerDeps): {
     await flushDurable();
     return c.json({ closed: true });
   });
+
+  // The pull-out terminal (X-63, D-131). SSE down, POST up, like everything
+  // else, so it needs nothing new from the auth guard or the fleet relay.
+  // Opening the stream starts the shell; closing it only hides the terminal.
+  // The shell ends when the thread leaves the bag, however it leaves.
+  const { terminals } = deps;
+  if (terminals) {
+    const threads = new Map<string, string>(); // session → conversation, for a removed one
+    for (const s of manager.list()) threads.set(s.id, s.conversation.id);
+    manager.subscribe((frame) => {
+      if (frame.kind === "added") threads.set(frame.session.id, frame.session.conversation.id);
+      else if (frame.kind === "removed") {
+        const thread = threads.get(frame.sessionId);
+        threads.delete(frame.sessionId);
+        if (thread) void terminals.close(thread);
+      }
+    });
+
+    app.get("/session/:id/terminal", async (c) => {
+      const session = manager.get(c.req.param("id"));
+      if (!session) return c.json({ error: "no such session" }, 404);
+      const thread = session.conversation.id;
+      const size = parseSize(c.req.query("cols"), c.req.query("rows")) ?? { cols: DEFAULT_COLS, rows: DEFAULT_ROWS };
+      return streamSSE(c, async (stream) => {
+        let viewer: TerminalViewer | undefined;
+        try {
+          viewer = await terminals.open(thread, size);
+        } catch (err) {
+          // Said on the stream: an EventSource cannot read a refusal's body.
+          await stream.writeSSE({ data: JSON.stringify({ type: "error", message: (err as Error).message }) });
+          return;
+        }
+        if (!viewer) return;
+        // ✕'d while the shell was starting: nothing would ever end it.
+        if (!manager.list().some((s) => s.conversation.id === thread)) return void terminals.close(thread);
+        stream.onAbort(() => terminals.leave(thread, viewer));
+        try {
+          while (!stream.aborted && !viewer.closed) {
+            const frame = viewer.next();
+            if (frame) await stream.writeSSE({ data: JSON.stringify(frame) });
+            else if (!(await viewer.wait(SSE_KEEPALIVE_MS)) && !stream.aborted) await stream.write(SSE_KEEPALIVE);
+          }
+        } finally {
+          terminals.leave(thread, viewer);
+        }
+      });
+    });
+
+    // JSON only: a page on another origin can post text/plain here without the
+    // browser asking first, and this is a shell.
+    const terminalPost = async (c: Context): Promise<{ thread: string; body: Record<string, unknown> } | Response> => {
+      const session = manager.get(c.req.param("id") ?? "");
+      if (!session) return c.json({ error: "no such session" }, 404);
+      if (!/^application\/json\b/i.test(c.req.header("content-type") ?? "")) return c.json({ error: "send application/json" }, 415);
+      const body: unknown = await c.req.json().catch(() => null);
+      if (!body || typeof body !== "object") return c.json({ error: "bad body" }, 400);
+      return { thread: session.conversation.id, body: body as Record<string, unknown> };
+    };
+
+    app.post("/session/:id/terminal/input", async (c) => {
+      const req = await terminalPost(c);
+      if (req instanceof Response) return req;
+      if (typeof req.body.data !== "string") return c.json({ error: "'data' must be a string" }, 400);
+      if (!terminals.input(req.thread, req.body.data)) return c.json({ error: "no terminal open" }, 409);
+      return c.json({ ok: true });
+    });
+
+    // Whether the panel is open, remembered per thread and told to every page in
+    // the session's state (`terminalOpen`). It starts nothing: only a page
+    // showing the panel opens the stream.
+    app.post("/session/:id/terminal/shown", async (c) => {
+      const req = await terminalPost(c);
+      if (req instanceof Response) return req;
+      if (typeof req.body.open !== "boolean") return c.json({ error: "'open' must be a boolean" }, 400);
+      terminals.setShown(req.thread, req.body.open);
+      return c.json({ open: req.body.open });
+    });
+
+    app.post("/session/:id/terminal/resize", async (c) => {
+      const req = await terminalPost(c);
+      if (req instanceof Response) return req;
+      const size = parseSize(req.body.cols, req.body.rows);
+      if (!size) return c.json({ error: "bad size" }, 400);
+      if (!terminals.resize(req.thread, size.cols, size.rows)) return c.json({ error: "no terminal open" }, 409);
+      return c.json({ ok: true });
+    });
+  }
 
   // Reopen a closed sub-agent (P9f, X-56 Q18) — a click on its grey row under
   // `:id`, its parent. Loads it (and its own open subtree) at rest.

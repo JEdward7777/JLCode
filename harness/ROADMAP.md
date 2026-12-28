@@ -24,6 +24,15 @@ testable at the free tiers ([`TESTING.md`](TESTING.md) Tiers 0–1).
 > front end) does belong in the README. Keep the two from drifting; that is what stale-status rot
 > looks like.
 
+> **Resume block — 2026-12-27 (X-63 ✅ — the pull-out terminal).** **Next free ids: D-132, X-76, H-60.**
+>
+> F4 or `terminal` slides up a real shell in the workspace folder, one per thread, private to Joshua. D-131 (ratchet,
+> R1–R4 FIX → R5 CLEAN): `src/terminal/terminal.ts`, `web/src/{TerminalPanel.tsx,terminal.ts,early-keys.ts}`. It also
+> changed the main page: streams drop on `pagehide`, and a transcript is re-read after every reconnect. Filed: X-75 (six
+> tabs per server), **H-56 and H-57 (the proxy's lockfile, and a current wrangler refusing the worker: fix before the
+> next deploy)**, H-58, H-59. Not tried: Windows, macOS, Firefox, Safari, a real phone, the deployed proxy. **Next:**
+> X-72 and H-52, as before.
+
 > **Resume block — 2026-12-27 (X-21 ✅ — a failed approve/answer no longer strands the session, and a decision names its request).** **Next free ids: D-131, X-75, H-56.**
 >
 > D-130. The browser re-reads the settled state after a failed approve/answer/compact/continue POST, and `/approve` and
@@ -4170,7 +4179,7 @@ that would let `browser_run_code_unsafe` be removed rather than merely prompted 
 
 **Still open:**
 *Filed 2026-12-03:*
-**a pull-out terminal from the bottom of the screen, opened in the workspace folder (X-63)** ·
+~~a pull-out terminal from the bottom of the screen, opened in the workspace folder (X-63)~~ ✅ ·
 **two prices in the top bar: the thread's own spend, and it plus everything under it, which the cap then means (X-64)** ·
 **a switch to turn the tool-round pause off before starting work, not only after it has paused you (X-65)** ·
 **threads not x'd stay under "live" across a server restart or crash (X-66)** ·

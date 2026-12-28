@@ -173,6 +173,10 @@ class FakeRelay {
     this.wss = new WebSocketServer({ noServer: true });
     this.server = http.createServer((_req, res) => res.writeHead(404).end());
     this.server.on("upgrade", (req, socket, head) => {
+      // Node takes its own listener off a socket it hands over here, and the
+      // connector drops the connection as soon as it has read a refusal: the
+      // reset that can follow is no error of anyone's.
+      socket.on("error", () => {});
       expect(req.url).toBe("/machine/connect");
       const decision = this.decide(this.attempts.length);
       this.attempts.push({ at: Date.now(), headers: req.headers, refused: decision?.status });
@@ -483,7 +487,7 @@ describe("streaming: coalescing, chunking, credit, cancel (§2 Bodies, Flow cont
       await sleep(5);
       expect(conn.bytes(id) - granted).toBeLessThanOrEqual(CREDIT_WINDOW_BYTES);
     }
-    expect(conn.body(id)).toEqual(source);
+    expect(Buffer.compare(conn.body(id), source)).toBe(0); // `toEqual` takes many seconds over 3 MB
     expect(Math.max(...conn.chunkSizes)).toBeLessThanOrEqual(MAX_CHUNK_BYTES);
   });
 
@@ -746,6 +750,7 @@ describe("stop conditions (§8)", () => {
   it("close() ends the socket cleanly and never reconnects", async () => {
     const c = connect(new Hono());
     const conn = await relay.conn(0);
+    await until(() => c.state === "connected"); // the relay has the socket a moment before the connector does
     await c.close();
     await until(() => conn.closed !== undefined);
     expect(conn.closed!.code).toBe(1000);

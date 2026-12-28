@@ -98,6 +98,9 @@ export interface SessionSlice {
   /** A read_file wait in progress (X-69c): the status line says what it
    *  waits on, for what, and for how long. Null when nothing waits. */
   wait: ActiveWait | null;
+  /** The thread's terminal panel is open (X-63) — held by the server, so a
+   *  reload brings it back. Null when the server has no terminals. */
+  terminalOpen: boolean | null;
   queue: QueuedMessage[];
   /** The shared todo list (X-31), folded server-side from this branch's ops.
    *  The panel draws it; the user's edits are committed back as a whole list. */
@@ -107,6 +110,12 @@ export interface SessionSlice {
   activeLeaf: string | null;
   conversationId: string | null;
   treeLoaded: boolean;
+  /** The bus was away since the tree was read, so entries may be missing (X-63).
+   *  The old tree stays on screen until it has been read again. */
+  treeStale: boolean;
+  /** How often a stale tree was brought up to date: what that adds was not just
+   *  typed here, and must not scroll the reader away. */
+  catchUps: number;
   // Live view state.
   live: LiveAssistant | null;
   /** The branch tip the streaming turn is pinned to (H-05). Read another branch
@@ -202,12 +211,15 @@ export function newSlice(id: string, model = ""): SessionSlice {
     ancestorCaps: [],
     tasks: [],
     wait: null,
+    terminalOpen: null,
     queue: [],
     todos: [],
     entries: [],
     activeLeaf: null,
     conversationId: null,
     treeLoaded: false,
+    treeStale: false,
+    catchUps: 0,
     live: null,
     liveParent: null,
     working: false,
@@ -250,8 +262,56 @@ export function sliceFromDescriptor(d: SessionDescriptor): SessionSlice {
  * (X-50). An empty descriptor model never clobbers a real one.
  */
 export function applyDescriptor(s: SessionSlice, d: SessionDescriptor): SessionSlice {
-  return applyState({ ...s, model: d.model || s.model, agent: d.agent ?? s.agent }, d.state);
+  // The terminal's panel (X-63) follows the server only here, not on every
+  // action's answer: another browser opening it must not pop it up in this one
+  // the next time a mode is changed.
+  const terminalOpen = d.state.terminalOpen ?? null;
+  const next = applyState({ ...s, model: d.model || s.model, agent: d.agent ?? s.agent, terminalOpen }, d.state);
+  // The reply being streamed, up to here; what this page had of it may have a gap.
+  if (!d.live) return { ...next, live: null };
+  const { parent, text, reasoning } = d.live;
+  return { ...next, live: { text, reasoning }, liveParent: parent, toolRound: false };
 }
+
+/** A `roster` frame's descriptor on a slice from before it. The bus was away in
+ *  between: whatever happened then was told to nobody. */
+export function reapplyDescriptor(s: SessionSlice, d: SessionDescriptor): SessionSlice {
+  const next = { ...applyDescriptor(s, d), treeStale: s.treeLoaded };
+  // Nor was the end of a backoff.
+  return next.noticeKind === "retrying" && !next.working ? { ...next, notice: null, noticeKind: null } : next;
+}
+
+/**
+ * Put a tree just read on a slice. `since` are the bus events that arrived while
+ * it was being read, which it may or may not contain: they are gone through
+ * again, and one it does contain changes nothing. The exception is a move of the
+ * leaf, which could undo a later one — if the leaf ends up elsewhere than the
+ * answer has it, the tree stays stale and is read once more.
+ *
+ * `live` is left alone. The bus tells all of it, in order, and the overlay shows
+ * only while its parent is the leaf — so never beside its finished entry.
+ */
+export function applyTree(
+  s: SessionSlice,
+  tree: { entries: EntryView[]; activeLeaf: string | null; conversationId: string | null },
+  since: readonly WireEvent[] = [],
+): SessionSlice {
+  const read = { ...s, entries: tree.entries, activeLeaf: tree.activeLeaf };
+  const now = since.filter((e) => TREE_EVENTS.has(e.type)).reduce(reduceEvent, read);
+  const moved = since.some((e) => e.type === "active-leaf") && now.activeLeaf !== tree.activeLeaf;
+  return {
+    ...s,
+    entries: now.entries,
+    activeLeaf: now.activeLeaf,
+    conversationId: tree.conversationId ?? s.conversationId,
+    treeLoaded: true,
+    treeStale: moved,
+    catchUps: s.catchUps + (s.treeStale ? 1 : 0),
+  };
+}
+
+/** The wire events that change the tree. */
+export const TREE_EVENTS: ReadonlySet<string> = new Set(["entry", "active-leaf"]);
 
 /** Fold a settled-state snapshot (SSE `ready`/roster/added, or an action
  *  response) into a slice. */

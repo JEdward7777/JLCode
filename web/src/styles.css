@@ -3354,6 +3354,119 @@ pre.arg-val {
   text-align: left;
 }
 
+/* The pull-out terminal (X-63): the last thing in the pane, full width, its
+   height the person's. It gives way before the composer does. (Not `.terminal`:
+   xterm puts that class on its own element.) */
+.terminal-panel {
+  flex: 0 1 auto;
+  min-height: 120px;
+  max-height: calc(100% - 320px);
+  overflow: hidden;
+}
+.terminal-slide {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  animation: terminal-up 0.18s ease;
+}
+@keyframes terminal-up {
+  from {
+    transform: translateY(100%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .terminal-slide {
+    animation: none;
+  }
+}
+.terminal-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 8px 3px 12px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+  cursor: ns-resize;
+  touch-action: none; /* a drag, not a scroll */
+  user-select: none;
+}
+.terminal-state {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.terminal-state.warn {
+  color: #e0b44a;
+}
+.terminal-head .ghost {
+  flex: none;
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.terminal-hide {
+  margin-left: auto;
+}
+.terminal-toggle[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+}
+.terminal-lost {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 12px;
+  background: #3a2e14;
+  font-size: 13px;
+}
+.terminal-lost .ghost {
+  flex: none;
+}
+/* Scrolls when another browser made the terminal bigger than this. */
+.terminal-host {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  margin: 4px 0 4px 10px;
+  overflow: auto;
+}
+.terminal-host.off {
+  opacity: 0.55;
+}
+/* Over the terminal until its first screen is there: it takes focus and keys. */
+.terminal-early {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  font-size: 16px; /* less, and a phone zooms in */
+}
+.terminal-host .xterm {
+  height: 100%;
+}
+.terminal-panel .terminal-host .xterm-viewport {
+  /* xterm's own sheet, loaded later, says black — and a native scrollbar, which
+     its drawn one covers only most of. */
+  background: var(--bg);
+  overflow: hidden;
+}
+.terminal-keys {
+  display: none;
+}
+
 /* ------------------------------------------------------------------------------
    The narrow layout (X-05f, D-128) — a phone, at the root, under a prefix or in
    the fleet's sandboxed frame; all three are the same page. The breakpoint is
@@ -3769,6 +3882,44 @@ pre.arg-val {
     border-width: 10px;
     border-color: transparent;
     box-shadow: inset 0 0 0 1px var(--muted);
+  }
+
+  /* The terminal: no Esc, Tab, Ctrl or arrows on a phone's keyboard, so a row
+     of them; and buttons a thumb can hit. */
+  .terminal-panel {
+    max-height: 60dvh;
+  }
+  .terminal-head {
+    min-height: 44px;
+    padding-block: 0;
+  }
+  .terminal-head .ghost,
+  .terminal-lost .ghost {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .terminal-host .xterm-helper-textarea {
+    font-size: 16px;
+  }
+  .terminal-keys {
+    flex: none;
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    background: var(--panel);
+    border-top: 1px solid var(--border);
+  }
+  .terminal-keys button {
+    flex: 1 1 0;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--panel-2);
+    color: var(--text);
+    font: inherit;
+    font-size: 14px;
   }
 
   /* The side drawers (journal, MCP) take the width. */

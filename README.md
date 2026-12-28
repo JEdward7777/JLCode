@@ -161,6 +161,17 @@ name is never overwritten, including after a restart. (`jlcode config set work
 each time the thread roughly doubles or gets compacted.) The tab title reads
 `<thread> — <project folder>`, so two instances in two projects stay tellable apart.
 
+**Your own terminal** is one key away: **F4**, or `terminal` in the top bar (behind ⋯ on a
+phone), slides a real shell up from the bottom, in the workspace folder. It is yours — the agent
+never sees it. Each thread has its own. Press F4 again and it is only hidden: what runs in it
+keeps running until you ✕ the thread or stop the server (except, as in any terminal, a job left
+behind by a shell that had already exited, or one started with `setsid`). Typing `exit` closes the
+panel; opening it again gives you a new shell. Which threads have it open, and the last
+screen of each, are remembered across reloads and server restarts (the running programs are not).
+**Ctrl+Shift+C** copies the selection and **Ctrl+Shift+V** pastes (Cmd+C / Cmd+V on a Mac);
+Ctrl+C goes to the shell. Drag the panel's top edge to resize it. The terminal has not been tried
+on Windows.
+
 When a session hands the turn back — a finished answer, an approval, a question,
 a spend cap — and you are looking somewhere else, you get **a short blip and a
 `●` on the tab title**. It stays quiet for the session you already have on
@@ -600,7 +611,7 @@ overridable by env:
 | Env | Default (Linux/macOS) | Default (Windows) | Holds |
 |-----|-----------------------|-------------------|-------|
 | `JLCODE_CONFIG_DIR` | `~/.config/jlcode` | `%APPDATA%\jlcode` | `config.json` (model configs, bindings, auth) |
-| `JLCODE_DATA_DIR` | `~/.local/share/jlcode` | `%LOCALAPPDATA%\jlcode` | conversations + logs |
+| `JLCODE_DATA_DIR` | `~/.local/share/jlcode` | `%LOCALAPPDATA%\jlcode` | conversations, logs, the terminals' last screens |
 | `JLCODE_PORT` | `4517` | `4517` | `serve` port — set, it's binding (no scan-on-busy) |
 | `JLCODE_LOG_LEVEL` | `info` | `info` | `error` \| `warn` \| `info` \| `debug` |
 | `JLCODE_FAKE_LLM` | unset | unset | `1` = offline echo driver, no spend |

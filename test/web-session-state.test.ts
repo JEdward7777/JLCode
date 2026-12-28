@@ -5,7 +5,7 @@
  * and the events that flip status/spend/prompt state.
  */
 import { describe, it, expect } from "vitest";
-import { newSlice, reduceEvent, sliceFromDescriptor, applyState, isUnresumable, isAwaiting, nextFocus, applyDescriptor, needsViewResync, applyViewState } from "../web/src/session-state";
+import { newSlice, reduceEvent, sliceFromDescriptor, applyState, isUnresumable, isAwaiting, nextFocus, applyDescriptor, needsViewResync, applyViewState, applyTree, reapplyDescriptor } from "../web/src/session-state";
 import type { SessionDescriptor, WireEvent } from "../web/src/api";
 
 describe("session slice from a roster descriptor", () => {
@@ -291,6 +291,55 @@ describe("reduceEvent folds live events", () => {
     const next = reduceEvent(s, { type: "spend", totalUsd: 3 } as WireEvent);
     expect(s.spendUsd).toBe(0); // original not mutated
     expect(next.spendUsd).toBe(3);
+  });
+});
+
+describe("the bus was away, and the tree is read again (X-63)", () => {
+  const e = (id: string, parent: string | null, type = "assistant") => ({ id, parent, type, ts: "", text: id }) as never;
+  const said = (id: string, parent: string | null) => ({ type: "entry", entry: e(id, parent) }) as WireEvent;
+  const tree = (leaf: string, ...ids: string[]) => ({ entries: ids.map((id, i) => e(id, ids[i - 1] ?? null)), activeLeaf: leaf, conversationId: "c" });
+  const d = (state: object, live?: object): SessionDescriptor => ({ id: "s", model: "m", live, state }) as never;
+  const held = () => applyTree(newSlice("s"), tree("a", "a"));
+  const ids = (s: { entries: { id: string }[] }) => s.entries.map((x) => x.id);
+
+  it("a roster marks a tree that was read as stale, and keeps it, the draft and the leaf until it is read again", () => {
+    const s = reapplyDescriptor({ ...held(), input: "draft" }, d({ status: "idle" }));
+    expect(s).toMatchObject({ treeLoaded: true, treeStale: true, activeLeaf: "a", input: "draft" });
+    expect(ids(s)).toEqual(["a"]);
+    expect(reapplyDescriptor(newSlice("s"), d({ status: "idle" })).treeStale).toBe(false);
+    expect(applyTree(s, tree("b", "a", "b"))).toMatchObject({ treeStale: false, activeLeaf: "b", catchUps: 1, input: "draft" });
+  });
+
+  it("an answer from before the newest entries does not take them back; one from after them does not double them", () => {
+    const since = [said("b", "a"), said("c", "b")];
+    for (const t of [tree("a", "a"), tree("b", "a", "b"), tree("d", "a", "b", "c", "d")]) {
+      const s = applyTree(held(), t, since);
+      expect(ids(s).slice(0, 3)).toEqual(["a", "b", "c"]);
+      expect(s.activeLeaf).toBe(ids(s).at(-1));
+      expect(s.treeStale).toBe(false);
+    }
+  });
+
+  it("a branch switch during the read is kept, and the tree read once more, since the answer may be from after it", () => {
+    const moved = { type: "active-leaf", leaf: "a" } as WireEvent;
+    expect(applyTree(held(), tree("b", "a", "b"), [moved])).toMatchObject({ activeLeaf: "a", treeStale: true });
+    expect(applyTree(held(), tree("a", "a", "b"), [moved])).toMatchObject({ activeLeaf: "a", treeStale: false });
+  });
+
+  it("a reply being streamed is taken whole from the roster, goes on from there, and a tree does not end it", () => {
+    let s = reduceEvent(reduceEvent(held(), { type: "assistant-start", parent: "a" }), { type: "text", delta: "one " });
+    s = reapplyDescriptor(s, d({ status: "running" }, { parent: "a", text: "one two ", reasoning: "hm" }));
+    s = applyTree(reduceEvent(s, { type: "text", delta: "three" }), tree("a", "a"));
+    expect(s.live).toEqual({ text: "one two three", reasoning: "hm" });
+    expect(s.liveParent).toBe("a");
+    // Finished while away: nothing is left of it but the entry to come.
+    expect(reapplyDescriptor(s, d({ status: "idle" }))).toMatchObject({ live: null, working: false });
+  });
+
+  it("a backoff that ended while away is no longer announced", () => {
+    const s = reduceEvent(held(), { type: "retrying", message: "429", attempt: 1, of: 3, delayMs: 1000 });
+    expect(reapplyDescriptor(s, d({ status: "idle" })).notice).toBeNull();
+    expect(reapplyDescriptor(s, d({ status: "running" })).notice).toBe(s.notice);
   });
 });
 

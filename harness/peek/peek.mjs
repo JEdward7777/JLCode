@@ -949,6 +949,9 @@ async function cmdDown({ quiet } = {}) {
       /* already gone */
     }
   }
+  // Until it is gone: ending the terminals (X-63) can take a second, and `up`
+  // would take the old server's /health for the new one's.
+  for (let i = 0; state.serverPid && isAlive(state.serverPid) && i < 100; i++) await sleep(50);
   writeState({ serverPid: null, proxyPid: null, chromePid: null });
   // Say what was actually stopped: "down" over a port someone else is serving
   // means *nothing was touched*, and that should read as such.

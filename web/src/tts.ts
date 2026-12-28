@@ -405,7 +405,8 @@ export function speechFor(s: SessionSlice): Utterable[] {
   }
   if (s.working) return [];
   const out: Utterable[] = [];
-  const reply = lastSpokenReply(s);
+  // The last reply of a stale tree is not the last one.
+  const reply = s.treeStale ? null : lastSpokenReply(s);
   if (reply) out.push(reply);
   // A failed turn appends no assistant entry, so the reply above is one the user
   // has already heard and falls through to here. `stopped` and `retrying` are
@@ -443,6 +444,9 @@ export interface AutoReadMemory {
        *  would look brand new. Nothing is read out of a tree that has only just
        *  appeared. */
       loaded: boolean;
+      /** Its tree was out of date (`treeStale`): a reply that turns up as it is
+       *  read again was given while nobody was here, and is not news. */
+      stale: boolean;
     }
   >;
 }
@@ -492,13 +496,14 @@ export function stepAutoRead(
     const before = prev.said[s.id];
     const keys = [...(before?.keys ?? [])];
     for (const c of candidates) if (!keys.includes(c.key)) keys.push(c.key);
-    said[s.id] = { keys: keys.slice(-MEMORY_KEYS), loaded: s.treeLoaded };
+    said[s.id] = { keys: keys.slice(-MEMORY_KEYS), loaded: s.treeLoaded, stale: s.treeStale };
     // Sessions that closed simply drop out, as in `stepAttention` — a re-opened
     // id is a new session and is primed again, which is the honest reading of
     // "never seen".
     if (!before || !before.loaded) continue;
     if (!ctx.enabled || s.id !== ctx.focusedId || speak) continue;
-    const fresh = candidates.find((c) => !before.keys.includes(c.key));
+    const missed = (key: string) => before.stale && s.entries.some((e) => e.id === key);
+    const fresh = candidates.find((c) => !before.keys.includes(c.key) && !missed(c.key));
     if (fresh) speak = { ...fresh, id: s.id };
   }
   return { memory: { said }, speak };

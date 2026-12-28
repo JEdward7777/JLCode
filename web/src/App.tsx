@@ -24,6 +24,8 @@ import {
 } from "./narrow";
 import { capBannerText, capRaise, spendFigures, usd } from "./spend";
 import { ModelManager } from "./ModelManager";
+import { TerminalDock } from "./TerminalPanel";
+import { isToggleKey, latestOnly, perId } from "./terminal";
 import { OPENROUTER_KEYS_URL } from "./model-manager";
 import {
   agentCard,
@@ -71,6 +73,7 @@ import {
   retryTurn as apiRetry,
   fetchSessionState as apiSessionState,
   killTask as apiKillTask,
+  setTerminalShown as apiSetTerminalShown,
   queueMessage as apiQueue,
   setTodos as apiSetTodos,
   setQueue as apiSetQueue,
@@ -94,6 +97,7 @@ import {
   loadConversation,
   loadTree,
   openBus,
+  whileOnPage,
   sendChat,
   sendOrQueue,
   QueueFallbackError,
@@ -124,7 +128,9 @@ import {
   type CompactionRequest,
   type StallRequest,
   type PersistenceFault,
+  type LoadedTree,
   type SessionDescriptor,
+  type WireEvent,
   type SessionState,
   type TaskView,
   type TodoItem,
@@ -137,13 +143,16 @@ import {
   reduceEvent,
   sliceFromDescriptor,
   applyDescriptor,
+  reapplyDescriptor,
   applyState,
+  applyTree,
   applyViewState,
   restorePause,
   isUnresumable,
   nextFocus,
   type LiveAssistant,
   type SessionSlice,
+  TREE_EVENTS,
 } from "./session-state";
 import { readBoolPref, readNumberPref, writePref } from "./prefs";
 import {
@@ -170,9 +179,14 @@ function fallbackOf(sessions: SessionDescriptor[]): { id: string; conversationId
 }
 
 // Whimsical working-status words (SPEC §11 note: percolating…).
+/** One per session, so two quick presses of F4 land in order. */
+const rememberTerminal = perId((id) => latestOnly((open: boolean) => apiSetTerminalShown(id, open)));
+
 const WORKING = ["percolating…", "pondering…", "noodling…", "whirring…", "cogitating…", "ruminating…"];
 const MODES: Mode[] = ["ask", "plan", "code"];
 const POLICIES: ApprovalPolicy[] = ["manual", "auto-safe", "full-auto", "read-only"];
+/** Before a thread that could not be read is tried again. */
+const TREE_RETRY_MS = 2_000;
 const TRIGGER_MODES: TriggerMode[] = ["auto", "manual", "suggest", "cancelable", "hard"];
 
 /** The bag of live sessions, keyed by id (D-43). One multiplexed bus feeds every
@@ -183,7 +197,7 @@ type SliceAction =
   | { t: "added"; session: SessionDescriptor }
   | { t: "removed"; id: string }
   | { t: "event"; id: string; event: import("./api").WireEvent }
-  | { t: "tree"; id: string; entries: EntryView[]; activeLeaf: string | null; conversationId: string | null }
+  | { t: "tree"; id: string; tree: LoadedTree; since: WireEvent[] }
   // Believe the server over our own copy (X-21/D-57) — the settled state,
   // pauses included, after a request we can no longer account for.
   | { t: "state"; id: string; state: SessionState }
@@ -217,7 +231,7 @@ function slicesReducer(state: SliceMap, action: SliceAction): SliceMap {
   switch (action.t) {
     case "roster": {
       const next: SliceMap = {};
-      for (const d of action.sessions) next[d.id] = state[d.id] ? applyDescriptor(state[d.id]!, d) : sliceFromDescriptor(d);
+      for (const d of action.sessions) next[d.id] = state[d.id] ? reapplyDescriptor(state[d.id]!, d) : sliceFromDescriptor(d);
       return next;
     }
     case "added":
@@ -236,10 +250,7 @@ function slicesReducer(state: SliceMap, action: SliceAction): SliceMap {
     }
     case "tree": {
       const slice = state[action.id] ?? newSlice(action.id);
-      return {
-        ...state,
-        [action.id]: { ...slice, entries: action.entries, activeLeaf: action.activeLeaf, conversationId: action.conversationId, treeLoaded: true, live: null },
-      };
+      return { ...state, [action.id]: applyTree(slice, action.tree, action.since) };
     }
     case "state": {
       const slice = state[action.id];
@@ -373,7 +384,21 @@ export function App() {
   const focusedRef = useRef<string | null>(null);
   focusedRef.current = focusedId;
   const initializedRef = useRef(false); // first-roster focus/auto-create ran
-  const loadingTrees = useRef(new Set<string>()); // in-flight tree fetches
+  /** Tree reads under way, each with what the bus said of that tree meanwhile. */
+  const treeReads = useRef(new Map<string, WireEvent[]>());
+  const [treeRetry, setTreeRetry] = useState(0);
+  /** Read a session's tree. Only the newest read of one counts, and none from
+   *  before the last roster: the bus may have missed something since it began. */
+  const readTree = useCallback(async (id: string) => {
+    const since: WireEvent[] = [];
+    treeReads.current.set(id, since);
+    try {
+      const tree = await loadTree(id);
+      if (treeReads.current.get(id) === since) dispatch({ t: "tree", id, tree, since });
+    } finally {
+      if (treeReads.current.get(id) === since) treeReads.current.delete(id);
+    }
+  }, []);
   const blipper = useRef(createBlipper()); // touches no audio API until armed
   const attentionMemory = useRef(newAttentionMemory());
   // One speaker for the whole client: the per-message 🔊 and auto-read are the
@@ -548,6 +573,7 @@ export function App() {
     (f: BusFrame) => {
       switch (f.type) {
         case "roster": {
+          treeReads.current.clear();
           dispatch({ t: "roster", sessions: f.sessions });
           setConnected(true);
           described(f.sessions.map((s) => s.id));
@@ -611,8 +637,14 @@ export function App() {
         case "session-removed":
           dispatch({ t: "removed", id: f.sessionId });
           break;
+        case "terminal-closed":
+          // Focus goes nowhere, unlike F4's: someone who types on, taking the
+          // shell they left for a subshell, must not be typing in the composer.
+          dispatch({ t: "patch", id: f.sessionId, patch: { terminalOpen: false } });
+          break;
         case "session-event":
           dispatch({ t: "event", id: f.sessionId, event: f.event });
+          if (TREE_EVENTS.has(f.event.type)) treeReads.current.get(f.sessionId)?.push(f.event);
           // A pending pick set or cleared is newer than any view read in flight.
           if (f.event.type === "model-switch-pending") supersedeViewRead(f.sessionId);
           // The branch in view (or what governs it) may have moved: re-read the
@@ -641,7 +673,10 @@ export function App() {
   useEffect(() => {
     // Re-opened with backoff if the browser gives up on it (X-05a); `connected`
     // turns true again only on the fresh roster frame.
-    const bus = openBus(onFrame, () => setConnected(false));
+    const bus = whileOnPage(() => {
+      setConnected(false); // so too when the Back button brings the page back
+      return openBus(onFrame, () => setConnected(false));
+    });
     return () => bus.close();
   }, [onFrame]);
 
@@ -932,15 +967,13 @@ export function App() {
   }, [slices, focusedId, promoting]);
 
   // Lazily load the focused session's tree on first focus; live events grow it.
+  // Again after the bus was away, for what it did not tell.
   useEffect(() => {
     if (!focusedId) return;
     const slice = slices[focusedId];
-    if (!slice || slice.treeLoaded || loadingTrees.current.has(focusedId)) return;
-    loadingTrees.current.add(focusedId);
-    void loadTree(focusedId)
-      .then((t) => dispatch({ t: "tree", id: focusedId, entries: t.entries, activeLeaf: t.activeLeaf, conversationId: t.conversationId }))
-      .finally(() => loadingTrees.current.delete(focusedId));
-  }, [focusedId, slices]);
+    if (!slice || (slice.treeLoaded && !slice.treeStale) || treeReads.current.has(focusedId)) return;
+    readTree(focusedId).catch(() => window.setTimeout(() => setTreeRetry((n) => n + 1), TREE_RETRY_MS));
+  }, [focusedId, slices, treeRetry, readTree]);
 
   const loadJournal = useCallback(async () => {
     const id = focusedRef.current;
@@ -1268,8 +1301,7 @@ export function App() {
         // switch points at a config that is gone.
         const state = await apiRewind(id, leafOf(slice.entries, siblingId));
         foldState(id, state);
-        const t = await loadTree(id);
-        dispatch({ t: "tree", id, entries: t.entries, activeLeaf: t.activeLeaf, conversationId: t.conversationId });
+        await readTree(id);
       } catch (err) {
         notify(id, (err as Error).message);
       }
@@ -1282,8 +1314,7 @@ export function App() {
       dispatch({ t: "patch", id, patch: { notice: null } });
       try {
         await apiEditFork(id, entryId, text);
-        const t = await loadTree(id);
-        dispatch({ t: "tree", id, entries: t.entries, activeLeaf: t.activeLeaf, conversationId: t.conversationId });
+        await readTree(id);
       } catch (err) {
         if (!onMissing(id, "edit", err)) notify(id, (err as Error).message);
       }
@@ -1321,6 +1352,11 @@ export function App() {
       /* the bus will show the roster regardless */
     }
   }, [focus]);
+
+  const showTerminal = useCallback((id: string, open: boolean) => {
+    dispatch({ t: "patch", id, patch: { terminalOpen: open } });
+    rememberTerminal(id)(open);
+  }, []);
 
   const closeOne = useCallback(async (id: string) => {
     try {
@@ -1496,6 +1532,7 @@ export function App() {
           onStop={stop}
           onRetry={retry}
           onKillTask={killOne}
+          onShowTerminal={showTerminal}
           onCancelQueued={cancelQueued}
           onSwitchBranch={switchBranch}
           onEditMessage={editMessage}
@@ -2278,6 +2315,7 @@ function ChatPane({
   onStop,
   onRetry,
   onKillTask,
+  onShowTerminal,
   onCancelQueued,
   onSwitchBranch,
   onEditMessage,
@@ -2320,6 +2358,7 @@ function ChatPane({
   onStop: (id: string, scope: "hard" | "soft", opts?: { killProcesses?: boolean }) => void;
   onRetry: (id: string) => void;
   onKillTask: (id: string, taskId: string) => void;
+  onShowTerminal: (id: string, open: boolean) => void;
   onCancelQueued: (id: string, qid: string) => void;
   onSwitchBranch: (id: string, siblingId: string) => void;
   onEditMessage: (id: string, entryId: string, text: string) => void;
@@ -2410,7 +2449,7 @@ function ChatPane({
   // caught it doing exactly that.
   const renderedCount = rendered.length;
   const onPath = new Set(path.map((e) => e.id));
-  const viewRef = useRef<{ session: string; leaf: string | null; count: number }>({ session: id, leaf: null, count: 0 });
+  const viewRef = useRef<{ session: string; leaf: string | null; count: number; catchUps: number }>({ session: id, leaf: null, count: 0, catchUps: slice.catchUps });
 
   // Everything that grows or replaces the thread: entries, stream tokens, and
   // the cards that appear below it. While pinned we ride the tail; while the
@@ -2423,8 +2462,9 @@ function ChatPane({
     // on the branch you were already reading.
     const switchedView = isViewSwitch(prev, { session: id, onPath });
     const added = Math.max(0, renderedCount - prev.count);
-    const fromUser = added > 0 && rendered.slice(renderedCount - added).some((e) => e.type === "user");
-    viewRef.current = { session: id, leaf: slice.activeLeaf, count: renderedCount };
+    const caughtUp = prev.session === id && prev.catchUps !== slice.catchUps;
+    const fromUser = !caughtUp && added > 0 && rendered.slice(renderedCount - added).some((e) => e.type === "user");
+    viewRef.current = { session: id, leaf: slice.activeLeaf, count: renderedCount, catchUps: slice.catchUps };
     const next = switchedView ? applyFollow({ kind: "reset" }) : applyFollow({ kind: "content", added, fromUser });
     if (next.pinned) toBottom();
     // The render-scoped values above are read, not watched: this fires on the
@@ -2471,6 +2511,32 @@ function ChatPane({
   // all and the flag does nothing.
   const [moreOpen, setMoreOpen] = useState(false);
 
+  // The pull-out terminal (X-63). Focus goes into it when it is opened here,
+  // and back to the composer when it is hidden; a panel that was simply open
+  // already (a reload, coming back to the thread) leaves focus alone.
+  const composerRef = useRef<HTMLTextAreaElement>(null);
+  const focusTerminal = useRef(false);
+  const toggleTerminal = useCallback(() => {
+    if (slice.terminalOpen === null) return; // a server without terminals
+    focusTerminal.current = !slice.terminalOpen;
+    // Not on a phone, where focus would raise the keyboard at a tap on "hide".
+    if (slice.terminalOpen && !window.matchMedia(`(max-width: ${NARROW_MAX_PX}px)`).matches) composerRef.current?.focus();
+    setMoreOpen(false);
+    onShowTerminal(id, !slice.terminalOpen);
+  }, [id, slice.terminalOpen, onShowTerminal]);
+  // F4 from anywhere, the terminal included — hence capture: the shell must not
+  // get it too. Not from behind a dialog, or the drawer over a phone's pane.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!isToggleKey(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat && !document.querySelector("[aria-modal='true'], .pane[inert]")) toggleTerminal();
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [toggleTerminal]);
+
   return (
     <div className="pane">
       <header className={`topbar${moreOpen ? " more-open" : ""}`}>
@@ -2481,6 +2547,16 @@ function ChatPane({
           <button className="ghost" title="debug journal (D-15)" onClick={onOpenDrawer}>
             journal
           </button>
+          {slice.terminalOpen !== null && (
+            <button
+              className="ghost terminal-toggle"
+              aria-pressed={slice.terminalOpen}
+              title="your own shell in the workspace folder (F4) — hiding it stops nothing, exiting the shell closes it, and the agent never sees it"
+              onClick={toggleTerminal}
+            >
+              terminal
+            </button>
+          )}
           <McpButton />
           <ContextMeter
             tokens={slice.contextTokens}
@@ -2541,7 +2617,7 @@ function ChatPane({
           className="topbar-more"
           aria-expanded={moreOpen}
           aria-label="more controls"
-          title="mode, approval, compaction, context, spend, journal, MCP"
+          title="mode, approval, compaction, context, spend, journal, terminal, MCP"
           onClick={() => setMoreOpen((v) => !v)}
         >
           <span className="topbar-more-mode">{slice.mode}</span> {moreOpen ? "▴" : "⋯"}
@@ -2717,6 +2793,7 @@ function ChatPane({
 
       <footer className="composer">
         <textarea
+          ref={composerRef}
           value={slice.input}
           disabled={noModel}
           placeholder={
@@ -2753,6 +2830,18 @@ function ChatPane({
           </button>
         )}
       </footer>
+
+      {slice.terminalOpen && (
+        <TerminalDock
+          sessionId={id}
+          takeFocus={() => {
+            const take = focusTerminal.current;
+            focusTerminal.current = false;
+            return take;
+          }}
+          onHide={toggleTerminal}
+        />
+      )}
 
       {drawerOpen && <JournalDrawer records={journal} entries={slice.entries} onClose={onCloseDrawer} onRefresh={onLoadJournal} />}
     </div>

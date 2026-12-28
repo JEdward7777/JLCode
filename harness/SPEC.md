@@ -306,12 +306,49 @@ swept at startup only when its owning server's heartbeat has gone stale.
 - Port is **configurable** (env/flag) so Docker containers don't conflict.
 - **Transport (agreed, D-18):** SSE for server→browser streaming (events, tokens,
   awaiting-input), POST for browser→server actions (send, approve/deny/edit, answer, switch).
+  A page that was left holds no stream. When it comes back, or after any break in the stream, it
+  reads its thread again and shows what it missed: the draft and the reading position stay, a reply
+  under way is shown from its start, and a reply given meanwhile is not read aloud (X-63).
 - **Rich rendering:** the chat view renders **markdown**, including **Mermaid diagrams**
   and inline images (§16). *(Near-term.)*
 - **Text-to-speech** for the agent's output: a per-message button, and an **auto-read**
   preference that speaks the reply of the session you are looking at as soon as it hands the
   turn back — a finished answer, or the reason it paused (X-13, D-70). One voice: a background
   session announces itself with the blip instead (X-26), so several sessions never talk at once.
+- **A pull-out terminal (X-63, D-131).** A `terminal` button in the top bar, or **F4** from
+  anywhere on the page, slides a real shell up from the bottom of the pane, in the workspace
+  folder. It is **the person's, not the model's**: nothing in it reaches the conversation, and
+  no fence applies.
+  - **One per thread.** Its shell starts when its panel is first shown. Closing the panel, going to
+    another thread and reloading only **hide** it. What runs in it is ended when the thread is ✕'d
+    into history or the server stops: hung up first, killed within about a second if it ignores that.
+    That is the shell's session and whatever descends from it, never "the same terminal number",
+    which a container may use too. As in any terminal, what has left it is not found: a background
+    job whose shell has already exited, or something started with `setsid`.
+  - **Exiting the shell closes the panel**, in every browser; the next open has a new shell under
+    the old output. Leaving a subshell, `ssh` or `sudo` is not that. A shell that ends before
+    anything was typed into it leaves the panel open, so that its error can be read; Enter tries again.
+    Focus then goes nowhere, not to the composer: keys typed on after `exit` must not land there.
+  - **Ctrl+C reaches a program that is not reading**, even behind a large paste: the unread paste is
+    dropped, and the shell never runs it. A program that takes Ctrl+C as an ordinary key (an editor)
+    first gets to read what was pasted, unless there is more than the system will hold for it.
+  - **Which panels are open is remembered per thread, by the server**, so it survives a reload, a
+    server restart, and ✕ and reopening — also in the fleet's frame, where a page has no storage.
+    Remembering starts nothing: a background thread with an open panel gets a shell when looked at,
+    and so does one in a browser tab that was opened in the background.
+  - **The last screen is kept**, up to 3,000 lines, in the data directory and never the repo. After a
+    server restart, or when the thread comes back from history, it is shown above a fresh prompt.
+    The programs are gone.
+  - **Keys** go to the shell, Escape, Ctrl+C and Ctrl+V included. **Ctrl+Shift+C / Ctrl+Shift+V**
+    (Cmd+C / Cmd+V on a Mac) copy and paste. A narrow screen adds a row with Esc, Tab, Ctrl-C, ↑, ↓.
+  - **Focus leaves the composer the moment the panel opens.** What is typed before the first screen
+    is there is kept and then sent whole and in order; if the terminal does not open, or is closed
+    first, none of it is sent.
+  - **Typing is never sent twice.** When a request fails, what it carried may or may not have
+    arrived; the panel says so and takes no more keys until the person has looked.
+  - Several browsers may show one terminal; the last to be resized sets its size.
+  - It goes wherever JLCode does, the fleet relay included, with no switch of its own (§18, §20). On
+    a machine with no prebuilt terminal support the panel says that, and nothing else changes.
 - **Whimsical "percolating" messages (nice-to-have):** while the agent works, cycle a random
   playful status line (à la `Reticulating splines…`) to raise a smile. Ship a list of ~20 and
   let it grow. Starter set:

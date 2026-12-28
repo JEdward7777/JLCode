@@ -624,6 +624,9 @@ export class Session {
   /** True while an LLM request is actually streaming. What makes a mid-flight
    *  Retry meaningful: with no request in flight there is nothing to abandon. */
   private streaming = false;
+  /** The reply being streamed, as far as it has got — for a page that connects
+   *  in the middle of it (X-63). Null between replies. */
+  private partial: { parent: string | null; text: string; reasoning: string } | null = null;
   private readonly maxAutoRetries: number;
   private readonly autoRetryDelay: (err: unknown, attempt: number) => number;
   /** The known-prefix size from the last budget-crossing evaluation (D-44), shown
@@ -2667,7 +2670,13 @@ export class Session {
     return this.pendingQuestion?.request;
   }
 
+  get liveReply(): { parent: string | null; text: string; reasoning: string } | null {
+    return this.partial && { ...this.partial };
+  }
+
   private emit(event: SessionEvent): void {
+    if (event.type === "assistant-start") this.partial = { parent: event.parent ?? null, text: "", reasoning: "" };
+    else if (this.partial && (event.type === "text" || event.type === "reasoning")) this.partial[event.type] += event.delta;
     if (event.type === "settled") this.restedAs = event.outcome;
     for (const listener of this.listeners) listener(event);
     if (REST_MOVERS.has(event.type)) this.announceRest();
@@ -4122,6 +4131,7 @@ export class Session {
         return undefined;
       } finally {
         this.streaming = false;
+        this.partial = null; // its entry follows at once, or it was given up
       }
     }
 

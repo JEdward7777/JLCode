@@ -361,6 +361,7 @@ export interface SessionState {
   ancestorCaps?: string[]; // ancestors whose caps bind it too, nearest first (X-64b)
   tasks?: TaskView[]; // running background commands (D-34)
   wait?: WaitView | null; // a read_file wait in progress (X-69c)
+  terminalOpen?: boolean; // its terminal panel is open (X-63); absent when the server has no terminals
   queue?: QueuedMessage[]; // pending queued messages (D-34)
   todos?: TodoItem[]; // the shared todo list, folded from this branch's ops (X-31)
   triggerMode?: TriggerMode; // live compaction trigger mode (D-27, P6c)
@@ -498,6 +499,8 @@ export interface SessionDescriptor {
   /** Where it sits in its agent tree (D-88). Null on a sub-agent's `added`
    *  frame — it is linked a beat later, and an `agent` event says where. */
   agent?: AgentInfo | null;
+  /** The reply being streamed, as far as it has got; null when none is. */
+  live?: { parent: string | null; text: string; reasoning: string } | null;
   state: SessionState;
 }
 
@@ -506,6 +509,8 @@ export type BusFrame =
   | { type: "roster"; sessions: SessionDescriptor[] }
   | { type: "session-added"; session: SessionDescriptor }
   | { type: "session-removed"; sessionId: string }
+  /** The person exited its shell (X-63): the terminal's panel closes. */
+  | { type: "terminal-closed"; sessionId: string }
   | { type: "session-event"; sessionId: string; event: WireEvent };
 
 /** A row in the persisted history (X-12). Rows come from `index.jsonl`, so this
@@ -598,6 +603,23 @@ export async function createSession(): Promise<string> {
  *  so it no longer appears in the roster. The conversation stays on disk. */
 export async function closeSession(id: string): Promise<void> {
   await postJson(`session/${id}/close`, {});
+}
+
+/** The pull-out terminal (X-63): its stream, which starts the shell and carries
+ *  the size to open it at, and what goes up. A POST that never answers would
+ *  hold up every key behind it, so typing gives up after a while. */
+export function terminalUrl(id: string, size: { cols: number; rows: number }): string {
+  return `session/${id}/terminal?cols=${size.cols}&rows=${size.rows}`;
+}
+export async function sendTerminalInput(id: string, data: string): Promise<void> {
+  await postJson(`session/${id}/terminal/input`, { data }, AbortSignal.timeout(15_000));
+}
+export async function resizeTerminal(id: string, size: { cols: number; rows: number }): Promise<void> {
+  await postJson(`session/${id}/terminal/resize`, { cols: size.cols, rows: size.rows });
+}
+/** Have the server remember whether the thread's panel is open. */
+export async function setTerminalShown(id: string, open: boolean): Promise<void> {
+  await postJson(`session/${id}/terminal/shown`, { open });
 }
 
 /** Reopen a closed sub-agent under its live parent (P9f). Resolves to the
@@ -721,11 +743,39 @@ export function openBus(
   };
 }
 
+/**
+ * `open` something that holds a connection, for as long as the page is the one
+ * on show. A page that was left may be kept whole for the Back button, its
+ * streams still connected; a browser allows six to one server, so a few such
+ * pages and nothing gets through any more. Closed on leaving, then, and opened
+ * again should the page come back.
+ */
+export function whileOnPage(open: () => { close(): void }, page: Pick<Window, "addEventListener" | "removeEventListener"> = window): { close(): void } {
+  let it: { close(): void } | null = open();
+  const leave = () => {
+    it?.close();
+    it = null;
+  };
+  const back = (e: PageTransitionEvent) => {
+    if (e.persisted) it ??= open();
+  };
+  page.addEventListener("pagehide", leave);
+  page.addEventListener("pageshow", back);
+  return {
+    close() {
+      page.removeEventListener("pagehide", leave);
+      page.removeEventListener("pageshow", back);
+      leave();
+    },
+  };
+}
+
 /** Load a live session's tree (entries + active leaf + conversation id) so a
  *  reload/deep-link shows history and the branch arrows can be drawn (D-17). */
 export async function loadTree(id: string): Promise<LoadedTree> {
   const res = await fetch(`session/${id}`);
-  if (!res.ok) return { conversationId: null, activeLeaf: null, entries: [] };
+  // Not "an empty thread": that would wipe the one on screen.
+  if (!res.ok) throw new Error(`could not load the thread (${res.status})`);
   const data = (await res.json()) as {
     conversationId?: string;
     activeLeaf?: string | null;
@@ -814,11 +864,12 @@ export async function sendOrQueue(
   }
 }
 
-async function postJson(url: string, body: unknown): Promise<any> {
+async function postJson(url: string, body: unknown, signal?: AbortSignal): Promise<any> {
   const res = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    signal,
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };

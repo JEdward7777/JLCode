@@ -2459,3 +2459,29 @@ the layout.
 - The question card: dropped, back, answered.
 
 **Fixed by looking:** the note was lost when both requests failed; and "not applied" stayed up after the retry worked.
+
+## X-63 — the pull-out terminal · 2026-12-27 · ✅ after fixes
+
+[`open`](visual/x63-open.png) · [`vim`](visual/x63-vim.png) · [`after-exit`](visual/x63-after-exit.png) ·
+[`paste-interrupted`](visual/x63-paste-interrupted.png) · [`restart`](visual/x63-restart.png) ·
+[`reopened`](visual/x63-reopened.png) · [`disconnected`](visual/x63-disconnected.png) · [`lost`](visual/x63-lost.png) ·
+[`two-pages`](visual/x63-two-pages.png) · [`phone-390`](visual/x63-phone-390.png) ·
+[`phone-360`](visual/x63-phone-360.png) · [`phone-more-390`](visual/x63-phone-more-390.png) ·
+[`prefix`](visual/x63-prefix.png) · [`relay`](visual/x63-relay.png) · [`unsupported`](visual/x63-unsupported.png)
+
+Posed with `peek` and CDP scripts by the implementer and five reviewers, headless Chrome: colours, vim, less, top, drag to
+resize, hide and show with a loop running, thread switch, reload, `up --keep`, ✕ and back from history, two pages on one
+terminal, `--prefix /x/y/` (0 escapes), 390 and 360 wide (no overflow), a build with no PTY, and the real relay under
+`wrangler dev`.
+
+**Fixed by looking** (unit tests were green each time):
+1. xterm puts the class `terminal` on its own element, so our `.terminal` rule hit it and the screen went blank after a
+   flood and `clear`. Ours is `terminal-panel`.
+2. The slide-in made xterm think it was hidden: about 1 reopen in 40–110 sat at the top of the old output.
+3. `exit⏎exit⏎` typed the second one into the composer and sent the draft.
+4. With latency, `ls⏎` right after F4 went to the model, and `echo rm notes` ran as `rm notes`.
+5. Two same-tab revisits hung the page (Chrome keeps left pages connected). The first fix left the transcript stale after
+   Back.
+
+**Known, cosmetic:** `x63-lost.png` shows a white scrollbar beside the banner. **Not peeked:** Firefox, Safari, macOS,
+Windows, a real phone's keyboard, the deployed proxy.

@@ -46,10 +46,26 @@ async function handle(fetchHandler: FetchHandler, req: IncomingMessage, res: Ser
       aborted = true;
       void reader.cancel().catch(() => {});
     });
+    // Gone before we listened: neither `close` nor `drain` will come again.
+    if (res.destroyed) {
+      aborted = true;
+      void reader.cancel().catch(() => {});
+    }
     for (;;) {
       const { done, value } = await reader.read();
       if (done || aborted) break;
-      if (value) res.write(Buffer.from(value));
+      // Wait for a slow reader: an unread terminal flood must not pile up here.
+      if (value && !res.write(Buffer.from(value)) && !aborted) {
+        await new Promise<void>((resolve) => {
+          const go = () => {
+            res.off("drain", go);
+            res.off("close", go);
+            resolve();
+          };
+          res.on("drain", go);
+          res.on("close", go);
+        });
+      }
     }
     if (!aborted) res.end();
   } catch (err) {

@@ -526,6 +526,24 @@ describe("when auto-read speaks (stepAutoRead, X-13 a)", () => {
     expect(stepAutoRead(m, [loaded], ctx("s1")).speak).toBeNull(); // and stays quiet
   });
 
+  it("reads no reply that was given while the page was away, but does read the next, and what it is stopped on", () => {
+    // Mid-turn when the page was left: "looking" was said in passing.
+    const two = [entry("u", { type: "user", text: "hi" }), entry("a1", { parent: "u", text: "looking" })];
+    const left = withBranch(two, { id: "s1", working: true });
+    let m = stepAutoRead(newAutoReadMemory(), [left], ctx("s1")).memory;
+    const say = (s: Parameters<typeof stepAutoRead>[1][number]) => {
+      const step = stepAutoRead(m, [s], ctx("s1"));
+      m = step.memory;
+      return step.speak?.key ?? null;
+    };
+    expect(say(withBranch(two, { id: "s1", treeStale: true }))).toBeNull(); // the roster: at rest
+    const three = [...two, entry("a2", { parent: "a1", text: "done" })];
+    expect(say(withBranch(three, { id: "s1" }))).toBeNull(); // the tree
+    expect(say(withBranch([...three, entry("a3", { parent: "a2", text: "more" })], { id: "s1" }))).toBe("a3");
+    const pendingApproval = { id: "p", tool: "run_command", args: {} } as never;
+    expect(say(withBranch(three, { id: "s1", treeStale: true, pendingApproval }))).toBe("approval:p");
+  });
+
   it("keeps priming while the preference is off, so turning it on says nothing back", () => {
     const before = reply("a1", "first");
     let m = stepAutoRead(newAutoReadMemory(), [before], ctx("s1", false)).memory;
